@@ -342,6 +342,7 @@ final class AppModel: ObservableObject {
     private let gateway: EmbeddedGateway
     private let clientFactory: (URL, String, String?) -> OpenAICompatibleClient
     private let predictNextPrompt: Bool
+    private let searchServiceCache = WebSearchServiceCache()
 
     init(storageRoot: URL? = nil,
          predictNextPrompt: Bool = false,
@@ -647,7 +648,7 @@ final class AppModel: ObservableObject {
                            supportsFrontierReasoningEffort: supportsFrontierReasoningEffort)
     }
 
-    func saveSettings(_ draft: ModelSettingsDraft, defaults: UserDefaults = .standard,
+    func saveSettings(_ draft: ModelSettingsDraft, searchDraft: WebSearchDraft? = nil, defaults: UserDefaults = .standard,
                       saveKey: (String, String) throws -> Void = KeychainStore.save) {
         if !draft.useFreeModel && !Self.validCustomModel(endpoint: draft.endpoint, name: draft.modelName) {
             error = "Укажите полный URL chat completions и имя модели."
@@ -665,6 +666,7 @@ final class AppModel: ObservableObject {
             if let account = KeychainStore.account(for: draft.frontierEndpoint) {
                 try saveKey(draft.frontierAPIKey, account)
             }
+            try searchDraft?.save(defaults: defaults)
             defaults.set(draft.endpoint, forKey: "endpoint")
             defaults.set(draft.modelName, forKey: "model")
             defaults.set(draft.supportsReasoningEffort, forKey: "supportsReasoningEffort")
@@ -681,6 +683,9 @@ final class AppModel: ObservableObject {
             frontierModelName = draft.frontierModel
             frontierAPIKey = draft.frontierAPIKey
             supportsFrontierReasoningEffort = draft.supportsFrontierReasoningEffort
+            if searchDraft != nil {
+                searchServiceCache.reset()
+            }
             showSettings = false
         } catch {
             self.error = "Не удалось сохранить ключ в Keychain: \(error.localizedDescription)"
@@ -806,6 +811,8 @@ final class AppModel: ObservableObject {
         let selectedEndpoint = endpoint
         let selectedModel = modelName
         let selectedKey = apiKey
+        let search = searchServiceCache.resolve()
+        let webSearch = search.service
         // The frontier seat keeps the connection chosen when the message was
         // sent, like the main connection does.
         let selectedFrontierURL = frontierURL
@@ -834,6 +841,7 @@ final class AppModel: ObservableObject {
             // lose a request from the context restored on the next launch.
             sessions[index].conversation = history + [["role": .string("user"), "content": .string(message)]]
             sessions[index].messages.append(ChatMessage(role: "system", text: "Effort: \(mode.title) · лимит запросов к модели: \(modelBudget), действий инструментов: \(toolBudget)"))
+            if let notice = search.notice { sessions[index].messages.append(ChatMessage(role: "system", text: notice)) }
             guard persist(sessionID: sessionID) else {
                 sessions[index] = session
                 return
@@ -884,6 +892,7 @@ final class AppModel: ObservableObject {
                         resumeCompaction: session.compaction,
                         onCompaction: { state in self.saveCompaction(state, sessionID: session.id) },
                         registry: registry,
+                        webSearch: webSearch,
                         onEvent: { event in self.handleUltracode(event, sessionID: session.id) },
                         approve: { id, request in await self.requestApproval(request, agentID: id, mode: permission, sessionID: sessionID) }
                     )
@@ -902,23 +911,26 @@ final class AppModel: ObservableObject {
                         maxToolCalls: effectiveEffort.maxToolCalls,
                         systemInstructions: instructions,
                         requestBudget: budget,
+                        webSearch: webSearch,
                         delegateWithTitle: { childTask, childTitle in
                             try await self.runDelegated(childTask, title: childTitle, sessionID: session.id, workspace: workspace, client: client,
                                                         global: global, budget: budget, maxCalls: modelBudget,
                                                         instructions: instructions, mode: permission,
+                                                        webSearch: webSearch,
                                                         modelLabel: selectedFreeModel ? selectedBuiltinModel : selectedModel,
                                                         effortTitle: mode.title)
                         },
                         frontierBrief: frontierSeatConfigured && !selectedFrontierURL.isEmpty && !selectedFrontierModel.isEmpty
                             ? { brief in
                                 guard let url = URL(string: selectedFrontierURL) else { throw URLError(.badURL) }
-                                var frontier = clientFactory(url, selectedFrontierModel,
+                                var frontier = self.clientFactory(url, selectedFrontierModel,
                                                              selectedFrontierKey.isEmpty ? nil : selectedFrontierKey)
                                     .identifyingDirectEndpoint()
                                 if selectedFrontierEffort { frontier = frontier.enablingReasoningEffort(.high) }
                                 let seat = FrontierSeat(client: frontier, budget: budget,
                                                         workspace: workspace, global: global,
-                                                        approve: { request in await self.requestApproval(request, mode: permission, sessionID: sessionID) })
+                                                        approve: { request in await self.requestApproval(request, mode: permission, sessionID: sessionID) },
+                                                        webSearch: webSearch)
                                 let answer = try await seat.run(task: brief)
                                 return answer.looksLikeRefusal
                                     ? "Ответ frontier-модели выглядит как отказ или оговорка, бриф стоит переписать и повторить:\n\(answer.text)"
@@ -1052,6 +1064,7 @@ final class AppModel: ObservableObject {
     private func runDelegated(_ task: String, title: String? = nil, sessionID: UUID, workspace: URL, client: OpenAICompatibleClient,
                               global: Bool, budget: ModelRequestBudget, maxCalls: Int,
                               instructions: String, mode: ChatApprovalMode,
+                              webSearch: WebSearchService?,
                               modelLabel: String = "", effortTitle: String = "") async throws -> String {
         let id = UUID()
         pendingAgentMeta[id] = (title: title, modelName: modelLabel, effortTitle: effortTitle)
@@ -1062,6 +1075,7 @@ final class AppModel: ObservableObject {
                 reservedModelCalls: 1,
                 global: global,
                 systemInstructions: instructions,
+                webSearch: webSearch,
                 onEvent: { event in self.handleSubagent(event, sessionID: sessionID) },
                 approve: { id, request in await self.requestApproval(request, agentID: id, mode: mode, sessionID: sessionID) }
             )

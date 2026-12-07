@@ -1101,6 +1101,7 @@ struct SettingsSheet: View {
     @ObservedObject var harness: HarnessSupport
     @Binding var showHarnessInfo: Bool
     @State private var draft: ModelSettingsDraft
+    @State private var searchDraft: WebSearchDraft
     @AppStorage("appearance") private var appearance = "system"
     @AppStorage("dictationLanguage") private var dictationLanguage = "ru-RU"
     @Environment(\.colorScheme) private var scheme
@@ -1110,6 +1111,7 @@ struct SettingsSheet: View {
         self.harness = harness
         self._showHarnessInfo = showHarnessInfo
         self._draft = State(initialValue: model.modelSettingsDraft())
+        self._searchDraft = State(initialValue: WebSearchDraft.load())
     }
 
     var body: some View {
@@ -1153,6 +1155,7 @@ struct SettingsSheet: View {
                     Text("Второе место: строгая модель, которой основной агент передаёт самодостаточные брифы. Пустой URL — выключено.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
+                WebSearchSettingsSection(draft: $searchDraft)
                 Section("Ввод") {
                     Picker("Язык диктовки", selection: $dictationLanguage) {
                         Text("Русский").tag("ru-RU")
@@ -1195,7 +1198,7 @@ struct SettingsSheet: View {
             HStack {
                 Spacer()
                 Button("Закрыть") { model.showSettings = false }
-                Button("Сохранить") { model.saveSettings(draft) }.tideActionStyle(prominent: true)
+                Button("Сохранить") { model.saveSettings(draft, searchDraft: searchDraft) }.tideActionStyle(prominent: true)
             }
         }
         .padding(24)

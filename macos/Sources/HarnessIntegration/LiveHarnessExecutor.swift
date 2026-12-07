@@ -63,7 +63,8 @@ public struct LiveHarnessExecutor: HarnessExecutor {
         let telemetry = RunTelemetry()
         let agent = LiveAgent(workspace: workspace, client: client,
                               onEvent: { await telemetry.record($0) }, approve: approve,
-                              maxModelCalls: maxModelCalls, systemInstructions: profile.instructions)
+                              maxModelCalls: maxModelCalls, systemInstructions: profile.instructions,
+                              webSearch: nil)
         let output = try await agent.run(task: task.prompt)
         let result = try await telemetry.result(expected: route)
         return HarnessRun(route: result.route, modelCalls: result.modelCalls, trace: result.trace + "\n" + output)

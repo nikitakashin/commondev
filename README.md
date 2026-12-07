@@ -2,13 +2,13 @@
 
 Commondev (Commonwealth of Developers) is a native macOS coding agent. Give it a project folder and a task like “Find the failing test, fix the cause, and run the test again.” It can inspect the code, show you a proposed diff, and run the project’s own tools. By default, it asks before changing files or running shell commands.
 
-**[Download Commondev 0.1 for Mac](https://github.com/nikitakashin/commondev/releases/download/v0.1/Commondev-0.1-macOS-arm64.dmg)** · Apple silicon (M1 or later) · macOS 13 or later
+**[Download Commondev 0.2 for Mac](https://github.com/nikitakashin/commondev/releases/download/v0.2/Commondev-0.2-macOS-arm64.dmg)** · Apple silicon (M1 or later) · macOS 13 or later
 
-Open the DMG, drag **Commondev.app** to **Applications**, and launch it from there. This build has an ad hoc signature and has not been notarized by Apple. Gatekeeper may block the first launch. The release page includes the download checksum. [Release notes](https://github.com/nikitakashin/commondev/releases/tag/v0.1)
+Open the DMG, drag **Commondev.app** to **Applications**, and launch it from there. This build has an ad hoc signature and has not been notarized by Apple. Gatekeeper may block the first launch. The release page includes the download checksum. [Release notes](https://github.com/nikitakashin/commondev/releases/tag/v0.2)
 
 ## Your first chat
 
-The 0.1 interface is primarily in Russian. Voice dictation supports Russian and English.
+The interface is primarily in Russian. Voice dictation supports Russian and English.
 
 1. Press **Cmd+N**. Choose a project folder above the message field. For a task outside a project, you can leave the folder empty.
 2. Use the bundled FreeLLMAPI gateway to try free models without adding a key. To use your own model, select a custom connection in Settings and enter its OpenAI-compatible chat completions URL, model name, and API key if required.
@@ -20,6 +20,7 @@ Commondev saves chat history on your Mac. The selected model provider receives t
 
 - **Plan mode** lets the agent inspect a project and propose an approach. Switch back to implementation when you want it to make changes.
 - **Ultracode** splits a task into research questions, runs independent investigations in parallel when the budget allows, and gives the result to a separate reviewer. Commondev coordinates these steps using the model connection you selected.
+- **Web search** lets the agent search through Exa, Parallel, You.com, and Tavily and read the pages it finds. Both tools work without a search API key. Settings control provider selection and optional personal keys. [Web search guide](docs/web-search.md)
 - **Harness²** evaluates changes to the agent’s project instructions. It tests a candidate on a held-out task and saves it when the checks show an improvement. You can enable it for project chats.
 - **Project chats and Git worktrees** let you keep conversations grouped by folder and pin the ones you return to. Start a chat in a separate worktree to keep the agent’s edits out of your current checkout.
 

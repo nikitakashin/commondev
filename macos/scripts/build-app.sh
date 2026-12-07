@@ -7,9 +7,15 @@ macos_dir="$(cd "$(dirname "$0")/.." && pwd)"
 destination="${1:?Usage: bash build-app.sh /absolute/path/Commondev.app}"
 gateway="${COMMONDEV_GATEWAY_DIR:-$macos_dir/.build/FreeLLMAPI}"
 configuration="${COMMONDEV_BUILD_CONFIGURATION:-release}"
+app_version="${COMMONDEV_APP_VERSION:-0.2.0}"
+build_number="${COMMONDEV_BUILD_NUMBER:-2}"
 
 case "$destination" in /*.app) ;; *) echo "Destination must be an absolute .app path." >&2; exit 2;; esac
 case "$configuration" in debug|release) ;; *) echo "COMMONDEV_BUILD_CONFIGURATION must be debug or release." >&2; exit 2;; esac
+if ! [[ "$app_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$build_number" =~ ^[0-9]+$ ]]; then
+    echo "Use a three-part numeric app version and an integer build number." >&2
+    exit 2
+fi
 if [ -e "$destination" ]; then echo "Destination already exists: $destination" >&2; exit 2; fi
 for file in node server.mjs gateway-entry.mjs; do
     if [ ! -f "$gateway/$file" ]; then
@@ -94,8 +100,8 @@ cat > "$destination/Contents/Info.plist" <<PLIST
 <key>CFBundleIdentifier</key><string>dev.commondev.app</string>
 <key>CFBundleName</key><string>commondev</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.1.0</string>
-<key>CFBundleVersion</key><string>1</string>
+<key>CFBundleShortVersionString</key><string>$app_version</string>
+<key>CFBundleVersion</key><string>$build_number</string>
 <key>LSMinimumSystemVersion</key><string>$minimum_macos</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSMicrophoneUsageDescription</key><string>Микрофон нужен, чтобы надиктовать сообщение в чат commondev.</string>

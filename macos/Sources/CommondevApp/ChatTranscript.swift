@@ -1,4 +1,5 @@
 import SwiftUI
+import AgentCore
 
 enum TranscriptRow: Identifiable {
     case message(ChatMessage)
@@ -79,6 +80,12 @@ struct ActivityDisclosure: View {
             }
         }
         if !hasTools && !hasAgents { return "Параметры ответа" }
+        if entries.contains(where: { $0.role == "tool" && $0.text.hasSuffix("] web_search") }) {
+            return "Веб-поиск и действия агента · \(calls.count)"
+        }
+        if entries.contains(where: { $0.role == "tool" && $0.text.hasSuffix("] web_fetch") }) {
+            return "Чтение страниц и действия агента · \(calls.count)"
+        }
         return calls.isEmpty ? "Действия агента" : "Действия агента · \(calls.count)"
     }
 
@@ -132,16 +139,85 @@ struct ActivityDisclosure: View {
                         .buttonStyle(.plain)
                     }
                     ForEach(entries) { entry in
-                        Text(entry.text)
-                            .font(entry.role == "tool" ? .system(.caption, design: .monospaced) : .caption)
-                            .foregroundStyle(entry.role == "tool" ? Color.primary : .secondary)
-                            .textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                        if let search = SearchActivity.parse(entry.text), entry.role == "tool" {
+                            VStack(alignment: .leading, spacing: 6) {
+                                let name = WebSearchDraft.names[search.provider] ?? search.provider
+                                Text("Результаты поиска · \(name)").font(.caption.weight(.semibold))
+                                if search.results.isEmpty {
+                                    Text("Источники не найдены").font(.caption)
+                                }
+                                ForEach(Array(search.results.enumerated()), id: \.offset) { _, result in
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        if let url = result.safeURL {
+                                            Link(result.title.isEmpty ? url.absoluteString : result.title, destination: url)
+                                                .font(.caption.weight(.medium))
+                                        } else {
+                                            Text(result.title).font(.caption.weight(.medium))
+                                        }
+                                        if let snippet = result.snippet, !snippet.isEmpty {
+                                            Text(snippet).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                                        }
+                                    }
+                                }
+                            }.frame(maxWidth: .infinity, alignment: .leading)
+                        } else if entry.role == "tool", let page: WebFetchResult = SearchActivity.decode(entry.text) {
+                            DisclosureGroup {
+                                if let url = URL(string: page.url), WebSearchService.safeURL(url) {
+                                    Link(page.title ?? url.host ?? url.absoluteString, destination: url)
+                                        .font(.caption.weight(.medium))
+                                }
+                                if page.truncated { Text("Показана часть страницы").font(.caption) }
+                                Text(page.content).font(.caption).textSelection(.enabled)
+                            } label: {
+                                let name = WebSearchDraft.names[page.provider] ?? page.provider
+                                Text("Страница прочитана · \(name)").font(.caption.weight(.semibold))
+                            }
+                        } else {
+                            let label = entry.role == "tool" ? Self.toolLabel(entry.text) : entry.text
+                            Text(label)
+                                .font(entry.role == "tool" ? .system(.caption, design: .monospaced) : .caption)
+                                .foregroundStyle(entry.role == "tool" ? Color.primary : .secondary)
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
                     }
                 }
                 .padding(.leading, 17)
             }
         }
         .foregroundStyle(.secondary)
+    }
+
+    static func toolLabel(_ text: String) -> String {
+        if text.hasSuffix("] web_search") { return "Поиск источников в интернете" }
+        if text.hasSuffix("] web_fetch") { return "Чтение веб-страницы" }
+        return text
+    }
+}
+
+/// Only search result URLs are made clickable; all returned text stays plain text.
+struct SearchActivity: Decodable {
+    struct Result: Decodable {
+        let title: String
+        let url: String
+        let snippet: String?
+
+        var safeURL: URL? {
+            guard let url = URL(string: url), WebSearchService.safeURL(url) else { return nil }
+            return url
+        }
+    }
+    let provider: String
+    let results: [Result]
+
+    static func parse(_ text: String) -> SearchActivity? {
+        decode(text)
+    }
+
+    static func decode<T: Decodable>(_ text: String) -> T? {
+        guard text.first == "[", let end = text.firstIndex(of: "]") else { return nil }
+        let body = text[text.index(after: end)...].trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let data = body.data(using: .utf8) else { return nil }
+        return try? JSONDecoder().decode(T.self, from: data)
     }
 }

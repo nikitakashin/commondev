@@ -20,16 +20,19 @@ public struct FrontierSeat {
     private let global: Bool
     private let approve: (ApprovalRequest) async -> Bool
     private let maxModelCalls: Int
+    private let webSearch: WebSearchService?
 
     public init(client: OpenAICompatibleClient, budget: ModelRequestBudget,
                 workspace: URL, global: Bool,
                 approve: @escaping (ApprovalRequest) async -> Bool,
+                webSearch: WebSearchService? = WebSearchService.shared,
                 maxModelCalls: Int = 12) {
         self.client = client
         self.budget = budget
         self.workspace = workspace
         self.global = global
         self.approve = approve
+        self.webSearch = webSearch
         self.maxModelCalls = maxModelCalls
     }
 
@@ -43,6 +46,7 @@ public struct FrontierSeat {
             maxModelCalls: maxModelCalls,
             systemInstructions: systemInstructions.isEmpty ? nil : systemInstructions,
             requestBudget: budget,
+            webSearch: webSearch,
             reservedModelCalls: 0
         )
         let answer = try await agent.run(task: brief)

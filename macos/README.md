@@ -4,7 +4,7 @@ This directory contains the SwiftUI app, the agent core, and the bundled FreeLLM
 
 ## Installation
 
-The app requires macOS 13 or later. The published 0.1 disk image is for Apple silicon. Open the DMG, drag Commondev.app to Applications, and launch it from there. Running the app directly from a protected folder such as Documents may trigger a macOS privacy prompt. Installation and first launch on a separate clean Mac still need testing.
+The app requires macOS 13 or later. The published disk image is for Apple silicon. Open the DMG, drag Commondev.app to Applications, and launch it from there. Running the app directly from a protected folder such as Documents may trigger a macOS privacy prompt.
 
 The app bundles FreeLLMAPI and Node.js. The free model gateway needs network access to prepare its catalog on first launch. Model availability depends on the upstream providers. Project commands may need additional development tools, such as Swift for `swift test`.
 
@@ -37,7 +37,7 @@ The gateway build pins the FreeLLMAPI revision and the Node.js 22 version and ve
 
 ## Signing and third-party notices
 
-The build script applies an ad hoc signature. The 0.1 release has not been notarized by Apple, so Gatekeeper may block its first launch on another Mac. The FreeLLMAPI and Node.js licenses are in `Contents/Resources/FreeLLMAPI` inside the app. Selection of the commondev license and review of third-party distribution terms are still pending.
+The build script applies an ad hoc signature. The release has not been notarized by Apple, so Gatekeeper may block its first launch on another Mac. The FreeLLMAPI and Node.js licenses are in `Contents/Resources/FreeLLMAPI` inside the app. Selection of the commondev license and review of third-party distribution terms are still pending.
 
 To inventory the dependencies in a packaged app, run the following command.
 

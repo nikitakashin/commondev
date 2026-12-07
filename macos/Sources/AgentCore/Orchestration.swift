@@ -65,6 +65,7 @@ public enum SubagentRunner {
         global: Bool = false,
         readOnly: Bool = false,
         systemInstructions: String = "",
+        webSearch: WebSearchService? = WebSearchService.shared,
         onEvent: @escaping (SubagentEvent) async -> Void,
         approve: @escaping (UUID, ApprovalRequest) async -> Bool
     ) async throws -> String {
@@ -85,6 +86,7 @@ public enum SubagentRunner {
             maxModelCalls: maxModelCalls,
             systemInstructions: "\(scope)\n\(systemInstructions)",
             requestBudget: requestBudget,
+            webSearch: webSearch,
             reservedModelCalls: reservedModelCalls
         )
         do {
@@ -114,6 +116,7 @@ public enum UltracodeRunner {
         resumeCompaction: ContextCompaction? = nil,
         onCompaction: @escaping (ContextCompaction) async -> Void = { _ in },
         registry: SubagentRegistry? = nil,
+        webSearch: WebSearchService? = WebSearchService.shared,
         onEvent: @escaping (UltracodeEvent) async -> Void,
         approve: @escaping (UUID?, ApprovalRequest) async -> Bool
     ) async throws -> UltracodeResult {
@@ -156,6 +159,7 @@ public enum UltracodeRunner {
                             global: global,
                             readOnly: readOnly,
                             systemInstructions: systemInstructions,
+                            webSearch: webSearch,
                             onEvent: { await onEvent(.subagent($0)) },
                             approve: { id, request in await approve(id, request) }
                             )
@@ -189,6 +193,7 @@ public enum UltracodeRunner {
             approve: { await approve(nil, $0) }, maxModelCalls: mainBudget,
             systemInstructions: "\(systemInstructions)\nConsider the following subagent research and verify it as needed. \(nextStep)\n\(notes)",
             requestBudget: requestBudget,
+            webSearch: webSearch,
             onCompaction: onCompaction
         )
         let answer = try await main.run(task: task, history: history, resumeCompaction: resumeCompaction)
@@ -210,6 +215,7 @@ public enum UltracodeRunner {
                 global: global,
                 readOnly: readOnly,
                 systemInstructions: systemInstructions,
+                webSearch: webSearch,
                 onEvent: { event in
                     await onEvent(.subagent(event))
                     if case .activity(_, let activity) = event { await onEvent(.review(activity)) }
