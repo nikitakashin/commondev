@@ -137,6 +137,12 @@ final class OpenAICompatibleClientTests: XCTestCase {
         XCTAssertEqual(payload["model"] as? String, "other")
         XCTAssertEqual(payload["reasoning_effort"] as? String, "medium")
     }
+
+    func testStreamEndingWithoutTrailingBlankLineCompletes() async throws {
+        let body = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]"
+        let response = try await client(body: body).complete(messages: [], tools: [])
+        XCTAssertEqual(response.text, "ok")
+    }
 }
 
 private final class MockProtocol: URLProtocol {

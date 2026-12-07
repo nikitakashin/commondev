@@ -97,9 +97,20 @@ public enum CommandRunner {
                 // Send to the process group before reaping its leader, and do not let
                 // descendants continue changing files after the user presses Stop.
                 kill(-pid, SIGTERM)
-                try? await Task.sleep(nanoseconds: 200_000_000)
-                kill(-pid, SIGKILL)
-                while waitpid(pid, &status, 0) < 0 && errno == EINTR {}
+                let deadline = Date().addingTimeInterval(0.2)
+                var reaped = false
+                while Date() < deadline {
+                    let waited = waitpid(pid, &status, WNOHANG)
+                    if waited == pid || (waited < 0 && errno != EINTR) {
+                        reaped = true
+                        break
+                    }
+                    usleep(10_000)
+                }
+                if !reaped {
+                    kill(-pid, SIGKILL)
+                    while waitpid(pid, &status, 0) < 0 && errno == EINTR {}
+                }
                 throw error
             }
         }

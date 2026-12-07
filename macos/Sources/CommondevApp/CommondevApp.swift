@@ -20,7 +20,7 @@ enum CommondevLauncher {
 }
 
 struct CommondevApp: App {
-    @StateObject private var model = AppModel()
+    @StateObject private var model = AppModel(predictNextPrompt: true)
     @AppStorage("appearance") private var appearance = "system"
 
     @AppStorage("accentRGB") private var accent = TideAppearance.mint
@@ -33,13 +33,19 @@ struct CommondevApp: App {
 
     var body: some Scene {
         Window("commondev", id: "main") {
-            GeometryReader { viewport in
-                ContentView(model: model)
-                    .frame(width: viewport.size.width / scale, height: viewport.size.height / scale)
-                    .scaleEffect(scale, anchor: .topLeading)
+            Group {
+                if zoom == 100 {
+                    ContentView(model: model)
+                } else {
+                    GeometryReader { viewport in
+                        ContentView(model: model)
+                            .frame(width: viewport.size.width / scale, height: viewport.size.height / scale)
+                            .scaleEffect(scale, anchor: .topLeading)
+                    }
+                }
             }
+            .tideWindowBackground()
             .ignoresSafeArea(.container, edges: .top)
-            .transparentTideWindow()
             .accentColor(TideAppearance.accent(accent))
             .tint(TideAppearance.accent(accent))
             .preferredColorScheme(appearance == "light" ? .light : appearance == "dark" ? .dark : nil)

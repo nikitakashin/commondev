@@ -15,8 +15,8 @@ final class HarnessSupport: ObservableObject {
     @Published var heldOutPrompt = "" { didSet { saveSettings() } }
     @Published var verificationCommand = "" { didSet { saveSettings() } }
     @Published var heldOutVerificationCommand = "" { didSet { saveSettings() } }
-    @Published var actualModel = "" { didSet { saveSettings() } }
-    @Published var expectedRoute = "" { didSet { saveSettings() } }
+    @Published var actualModel = ""
+    @Published var expectedRoute = ""
     @Published private(set) var status = ""
     @Published private(set) var isRunning = false
 

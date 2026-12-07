@@ -127,10 +127,35 @@ struct AgentCard: Identifiable {
     let id: UUID
     let sessionID: UUID
     let userMessageID: UUID?
+    var title: String
     let task: String
+    var modelName: String = ""
+    var effortTitle: String = ""
+    let startedAt: Date
+    var finishedAt: Date?
     var status: String
     var detail: String = ""
     var canStop: Bool { status != "Завершён" && status != "Ошибка" }
+}
+
+enum SubagentNaming {
+    private static let fallbackRoles = [
+        "Explorer", "Researcher", "Writer", "Analyst", "Builder", "Reviewer", "Scout", "Synthesizer"
+    ]
+
+    static func title(explicit: String?, task: String, index: Int) -> String {
+        if let explicit = explicit?.trimmingCharacters(in: .whitespacesAndNewlines), !explicit.isEmpty {
+            return explicit
+        }
+        let lower = task.lowercased()
+        if lower.contains("lorem") || lower.contains("лорем") { return "Lorem writer" }
+        if lower.contains("test") || lower.contains("тест") { return "Test runner" }
+        if lower.contains("review") || lower.contains("ревью") || lower.contains("провер") { return "Reviewer" }
+        if lower.contains("search") || lower.contains("найди") || lower.contains("поиск") { return "Search" }
+        if lower.contains("report") || lower.contains("отчет") || lower.contains("отчёт") { return "Report writer" }
+        if lower.contains("title") || lower.contains("назван") || lower.contains("заголов") { return "Titles" }
+        return fallbackRoles[index % fallbackRoles.count]
+    }
 }
 
 /// A test result only verifies the workspace until the next approved mutation
@@ -181,11 +206,31 @@ struct ModelSettingsDraft {
     }
     var apiKey: String
     var supportsReasoningEffort: Bool
+    /// The second seat: a frontier model the main model can hand briefs to.
+    /// Empty URL means the seat is off and `frontier_brief` is not offered.
+    var frontierEndpoint: String {
+        didSet {
+            guard frontierEndpoint != oldValue else { return }
+            supportsFrontierReasoningEffort = false
+            if KeychainStore.account(for: frontierEndpoint) != KeychainStore.account(for: oldValue) {
+                frontierAPIKey = KeychainStore.account(for: frontierEndpoint).map(readKey) ?? ""
+            }
+        }
+    }
+    var frontierModel: String {
+        didSet { if frontierModel != oldValue { supportsFrontierReasoningEffort = false } }
+    }
+    var frontierAPIKey: String
+    var supportsFrontierReasoningEffort: Bool
     var readKey: (String) -> String = KeychainStore.read
 }
 
 enum KeychainStore {
     static let service = "dev.commondev.endpoint"
+
+    private static var credentialsURL: URL {
+        AppModel.defaultStorageRoot.appendingPathComponent("credentials.json")
+    }
 
     static func account(for endpoint: String) -> String? {
         guard let url = URLComponents(string: endpoint),
@@ -196,42 +241,30 @@ enum KeychainStore {
     }
 
     static func read(account: String) -> String {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne
-        ]
-        var result: CFTypeRef?
-        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
-              let data = result as? Data else { return "" }
-        return String(data: data, encoding: .utf8) ?? ""
+        guard let data = try? Data(contentsOf: credentialsURL),
+              let map = try? JSONDecoder().decode([String: String].self, from: data) else { return "" }
+        return map[account] ?? ""
     }
 
     static func save(_ value: String, account: String) throws {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account
-        ]
+        let directory = credentialsURL.deletingLastPathComponent()
+        try FileManager.default.createDirectory(
+            at: directory, withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
+        )
+        var map: [String: String] = [:]
+        if let data = try? Data(contentsOf: credentialsURL),
+           let existing = try? JSONDecoder().decode([String: String].self, from: data) {
+            map = existing
+        }
         if value.isEmpty {
-            let status = SecItemDelete(query as CFDictionary)
-            guard status == errSecSuccess || status == errSecItemNotFound else {
-                throw NSError(domain: NSOSStatusErrorDomain, code: Int(status))
-            }
-            return
+            map.removeValue(forKey: account)
+        } else {
+            map[account] = value
         }
-        let data = Data(value.utf8)
-        let status = SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
-        if status == errSecItemNotFound {
-            var entry = query
-            entry[kSecValueData as String] = data
-            let addStatus = SecItemAdd(entry as CFDictionary, nil)
-            guard addStatus == errSecSuccess else { throw NSError(domain: NSOSStatusErrorDomain, code: Int(addStatus)) }
-        } else if status != errSecSuccess {
-            throw NSError(domain: NSOSStatusErrorDomain, code: Int(status))
-        }
+        let encoded = try JSONEncoder().encode(map)
+        try encoded.write(to: credentialsURL, options: .atomic)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: credentialsURL.path)
     }
 }
 
@@ -263,6 +296,14 @@ final class AppModel: ObservableObject {
         didSet { if modelName != oldValue { supportsReasoningEffort = false } }
     }
     @Published var supportsReasoningEffort = UserDefaults.standard.bool(forKey: "supportsReasoningEffort")
+    @Published var frontierURL = UserDefaults.standard.string(forKey: "frontierURL") ?? "" {
+        didSet { if frontierURL != oldValue { supportsFrontierReasoningEffort = false } }
+    }
+    @Published var frontierModelName = UserDefaults.standard.string(forKey: "frontierModel") ?? "" {
+        didSet { if frontierModelName != oldValue { supportsFrontierReasoningEffort = false } }
+    }
+    @Published var supportsFrontierReasoningEffort = UserDefaults.standard.bool(forKey: "supportsFrontierReasoningEffort")
+    @Published var frontierAPIKey = ""
     @Published var useFreeModel = UserDefaults.standard.object(forKey: "useFreeModel") as? Bool ?? true
     @Published private(set) var builtinModel = UserDefaults.standard.string(forKey: "builtinModel") ?? "auto:fast"
     @Published private(set) var builtinModelTitle = UserDefaults.standard.string(forKey: "builtinModelTitle") ?? "Автомодель"
@@ -284,10 +325,13 @@ final class AppModel: ObservableObject {
     private let registry = SubagentRegistry()
     private var task: Task<Void, Never>?
     private var titleTasks: [UUID: Task<Void, Never>] = [:]
+    private var suggestionTasks: [UUID: Task<Void, Never>] = [:]
+    @Published private(set) var suggestedNextPrompts: [UUID: String] = [:]
     private var streamingMessageID: UUID?
+    private var pendingAgentMeta: [UUID: (title: String?, modelName: String, effortTitle: String)] = [:]
     private var verificationTracker = TestVerificationTracker()
     private var historyLoadFailed = false
-    static var defaultStorageRoot: URL {
+    nonisolated static var defaultStorageRoot: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Commondev", isDirectory: true)
     }
@@ -297,14 +341,17 @@ final class AppModel: ObservableObject {
     private var dirtyStreamSession: UUID?
     private let gateway: EmbeddedGateway
     private let clientFactory: (URL, String, String?) -> OpenAICompatibleClient
+    private let predictNextPrompt: Bool
 
     init(storageRoot: URL? = nil,
+         predictNextPrompt: Bool = false,
          clientFactory: @escaping (URL, String, String?) -> OpenAICompatibleClient = {
              OpenAICompatibleClient(endpoint: $0, model: $1, apiKey: $2)
          }) {
         let base = storageRoot ?? Self.defaultStorageRoot
         store = SessionStore(root: base)
         worktreesRoot = base.appendingPathComponent("Worktrees", isDirectory: true)
+        self.predictNextPrompt = predictNextPrompt
         self.clientFactory = clientFactory
         harness = HarnessSupport(storageRoot: storageRoot?.appendingPathComponent("harness-support", isDirectory: true))
         let resources = (Bundle.main.resourceURL ?? Bundle.main.bundleURL).appendingPathComponent("FreeLLMAPI")
@@ -318,9 +365,24 @@ final class AppModel: ObservableObject {
             self.error = "Не удалось открыть историю сессий: \(error.localizedDescription). Проверьте файлы в \(base.path) и перезапустите приложение."
         }
         apiKey = KeychainStore.account(for: endpoint).map(KeychainStore.read) ?? ""
+        frontierAPIKey = KeychainStore.account(for: frontierURL).map(KeychainStore.read) ?? ""
     }
 
     var selectedSession: ChatSession? { sessions.first { $0.id == selectedID } }
+    var suggestedNextPrompt: String? { selectedID.flatMap { suggestedNextPrompts[$0] } }
+    var promptHistory: [String] {
+        selectedSession?.messages
+            .filter { $0.role == "user" && $0.queued != true && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            .map(\.text) ?? []
+    }
+
+    @discardableResult
+    func acceptSuggestedPrompt() -> Bool {
+        guard let selectedID, draft.isEmpty, let suggestion = suggestedNextPrompts[selectedID] else { return false }
+        suggestedNextPrompts[selectedID] = nil
+        draft = suggestion
+        return true
+    }
     var selectedWorkMode: ChatWorkMode { selectedSession?.workMode ?? .high }
     var approvalMode: ChatApprovalMode { selectedID.flatMap { approvalsBySession[$0] } ?? .ask }
     var isPlanning: Bool { selectedSession?.planMode == true }
@@ -539,6 +601,11 @@ final class AppModel: ObservableObject {
         Self.validCustomModel(endpoint: endpoint, name: modelName)
     }
 
+    /// The frontier seat is on when a full endpoint+model pair is configured.
+    var frontierSeatConfigured: Bool {
+        Self.validCustomModel(endpoint: frontierURL, name: frontierModelName)
+    }
+
     private static func validCustomModel(endpoint: String, name: String) -> Bool {
         guard let url = URL(string: endpoint), url.host != nil,
               let scheme = url.scheme, ["http", "https"].contains(scheme) else { return false }
@@ -574,7 +641,10 @@ final class AppModel: ObservableObject {
 
     func modelSettingsDraft() -> ModelSettingsDraft {
         ModelSettingsDraft(useFreeModel: useFreeModel, endpoint: endpoint, modelName: modelName,
-                           apiKey: apiKey, supportsReasoningEffort: supportsReasoningEffort)
+                           apiKey: apiKey, supportsReasoningEffort: supportsReasoningEffort,
+                           frontierEndpoint: frontierURL, frontierModel: frontierModelName,
+                           frontierAPIKey: frontierAPIKey,
+                           supportsFrontierReasoningEffort: supportsFrontierReasoningEffort)
     }
 
     func saveSettings(_ draft: ModelSettingsDraft, defaults: UserDefaults = .standard,
@@ -583,19 +653,34 @@ final class AppModel: ObservableObject {
             error = "Укажите полный URL chat completions и имя модели."
             return
         }
+        if !draft.frontierEndpoint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !Self.validCustomModel(endpoint: draft.frontierEndpoint, name: draft.frontierModel) {
+            error = "У frontier-модели укажите полный URL chat completions и имя модели, либо очистите поле."
+            return
+        }
         do {
             if let account = KeychainStore.account(for: draft.endpoint) {
                 try saveKey(draft.apiKey, account)
+            }
+            if let account = KeychainStore.account(for: draft.frontierEndpoint) {
+                try saveKey(draft.frontierAPIKey, account)
             }
             defaults.set(draft.endpoint, forKey: "endpoint")
             defaults.set(draft.modelName, forKey: "model")
             defaults.set(draft.supportsReasoningEffort, forKey: "supportsReasoningEffort")
             defaults.set(draft.useFreeModel, forKey: "useFreeModel")
+            defaults.set(draft.frontierEndpoint, forKey: "frontierURL")
+            defaults.set(draft.frontierModel, forKey: "frontierModel")
+            defaults.set(draft.supportsFrontierReasoningEffort, forKey: "supportsFrontierReasoningEffort")
             endpoint = draft.endpoint
             modelName = draft.modelName
             apiKey = draft.apiKey
             supportsReasoningEffort = draft.supportsReasoningEffort
             useFreeModel = draft.useFreeModel
+            frontierURL = draft.frontierEndpoint
+            frontierModelName = draft.frontierModel
+            frontierAPIKey = draft.frontierAPIKey
+            supportsFrontierReasoningEffort = draft.supportsFrontierReasoningEffort
             showSettings = false
         } catch {
             self.error = "Не удалось сохранить ключ в Keychain: \(error.localizedDescription)"
@@ -721,6 +806,12 @@ final class AppModel: ObservableObject {
         let selectedEndpoint = endpoint
         let selectedModel = modelName
         let selectedKey = apiKey
+        // The frontier seat keeps the connection chosen when the message was
+        // sent, like the main connection does.
+        let selectedFrontierURL = frontierURL
+        let selectedFrontierModel = frontierModelName
+        let selectedFrontierKey = frontierAPIKey
+        let selectedFrontierEffort = supportsFrontierReasoningEffort
         let useUltracode = mode == .ultracode
         let planning = session.planMode == true
         let permission = approvalMode
@@ -753,6 +844,8 @@ final class AppModel: ObservableObject {
             filesBySession[sessionID] = nil
         }
         harness.beginRouteTracking()
+        suggestedNextPrompts[sessionID] = nil
+        suggestionTasks.removeValue(forKey: sessionID)?.cancel()
         activeUserMessageID = item.id
         isRunning = true
         streamingMessageID = nil
@@ -809,11 +902,28 @@ final class AppModel: ObservableObject {
                         maxToolCalls: effectiveEffort.maxToolCalls,
                         systemInstructions: instructions,
                         requestBudget: budget,
-                        delegate: { childTask in
-                            try await self.runDelegated(childTask, sessionID: session.id, workspace: workspace, client: client,
+                        delegateWithTitle: { childTask, childTitle in
+                            try await self.runDelegated(childTask, title: childTitle, sessionID: session.id, workspace: workspace, client: client,
                                                         global: global, budget: budget, maxCalls: modelBudget,
-                                                        instructions: instructions, mode: permission)
+                                                        instructions: instructions, mode: permission,
+                                                        modelLabel: selectedFreeModel ? selectedBuiltinModel : selectedModel,
+                                                        effortTitle: mode.title)
                         },
+                        frontierBrief: frontierSeatConfigured && !selectedFrontierURL.isEmpty && !selectedFrontierModel.isEmpty
+                            ? { brief in
+                                guard let url = URL(string: selectedFrontierURL) else { throw URLError(.badURL) }
+                                var frontier = clientFactory(url, selectedFrontierModel,
+                                                             selectedFrontierKey.isEmpty ? nil : selectedFrontierKey)
+                                    .identifyingDirectEndpoint()
+                                if selectedFrontierEffort { frontier = frontier.enablingReasoningEffort(.high) }
+                                let seat = FrontierSeat(client: frontier, budget: budget,
+                                                        workspace: workspace, global: global,
+                                                        approve: { request in await self.requestApproval(request, mode: permission, sessionID: sessionID) })
+                                let answer = try await seat.run(task: brief)
+                                return answer.looksLikeRefusal
+                                    ? "Ответ frontier-модели выглядит как отказ или оговорка, бриф стоит переписать и повторить:\n\(answer.text)"
+                                    : answer.text
+                            } : nil,
                         onCompaction: { state in self.saveCompaction(state, sessionID: session.id) }
                     )
                     result = try await agent.run(task: message, history: history, resumeCompaction: session.compaction)
@@ -827,10 +937,13 @@ final class AppModel: ObservableObject {
                         sample = nil
                     }
                     harness.start(project: workspace, client: client,
-                                  approve: { request in await self.requestApproval(request) })
+                                  approve: { request in await self.requestApproval(request, labelPrefix: "Harness² · ") })
                 }
                 completed = !Task.isCancelled
                 if completed && shouldName { generateTitle(for: item.text, sessionID: sessionID, client: client) }
+                if completed && predictNextPrompt && !result.isEmpty {
+                    generateNextPromptSuggestion(userPrompt: item.text, assistantReply: result, sessionID: sessionID, client: client)
+                }
             } catch where Task.isCancelled {
                 append(ChatMessage(role: "system", text: "Остановлено"), sessionID: session.id)
             } catch {
@@ -863,6 +976,20 @@ final class AppModel: ObservableObject {
         }
     }
 
+    private func generateNextPromptSuggestion(userPrompt: String, assistantReply: String, sessionID: UUID, client: OpenAICompatibleClient) {
+        suggestionTasks[sessionID] = Task { [weak self] in
+            let suggestion = try? await NextPromptSuggestion.generate(
+                userPrompt: userPrompt,
+                assistantReply: assistantReply,
+                using: client
+            )
+            guard let self, !Task.isCancelled else { return }
+            self.suggestionTasks[sessionID] = nil
+            guard let suggestion, !self.isRunning else { return }
+            self.suggestedNextPrompts[sessionID] = suggestion
+        }
+    }
+
     func resolveApproval(_ allowed: Bool) {
         guard !approvals.isEmpty else { return }
         let next = approvals.removeFirst()
@@ -871,6 +998,7 @@ final class AppModel: ObservableObject {
     }
 
     private func requestApproval(_ request: ApprovalRequest, agentID: UUID? = nil,
+                                 labelPrefix: String? = nil,
                                  mode: ChatApprovalMode = .ask, sessionID: UUID? = nil) async -> Bool {
         if Task.isCancelled { return false }
         let title: String
@@ -891,7 +1019,7 @@ final class AppModel: ObservableObject {
             // Keep the /dev/null header for creates, and unknown diff formats verbatim.
             bodyText = diff.hasPrefix(replacementHeader) ? String(diff.dropFirst(replacementHeader.count)) : diff
         }
-        let label = agentID.map { "Субагент \($0.uuidString.prefix(8)) · " } ?? ""
+        let label = labelPrefix ?? agentID.map { "Субагент \($0.uuidString.prefix(8)) · " } ?? ""
         if mode.allows(request), let sessionID {
             let action = isEdit ? "Правка: \(location)" : "Команда: \(bodyText)\nПапка: \(location)"
             guard append(ChatMessage(role: "tool", text: label + action + "\nРазрешено режимом «\(mode.title)»."), sessionID: sessionID) else {
@@ -921,10 +1049,12 @@ final class AppModel: ObservableObject {
         item.1.resume(returning: false)
     }
 
-    private func runDelegated(_ task: String, sessionID: UUID, workspace: URL, client: OpenAICompatibleClient,
+    private func runDelegated(_ task: String, title: String? = nil, sessionID: UUID, workspace: URL, client: OpenAICompatibleClient,
                               global: Bool, budget: ModelRequestBudget, maxCalls: Int,
-                              instructions: String, mode: ChatApprovalMode) async throws -> String {
+                              instructions: String, mode: ChatApprovalMode,
+                              modelLabel: String = "", effortTitle: String = "") async throws -> String {
         let id = UUID()
+        pendingAgentMeta[id] = (title: title, modelName: modelLabel, effortTitle: effortTitle)
         let child = Task {
             try await SubagentRunner.run(
                 id: id, task: task, workspace: workspace, client: client, maxModelCalls: maxCalls,
@@ -937,7 +1067,10 @@ final class AppModel: ObservableObject {
             )
         }
         agentTasks[id] = child
-        defer { agentTasks[id] = nil }
+        defer {
+            agentTasks[id] = nil
+            pendingAgentMeta[id] = nil
+        }
         return try await withTaskCancellationHandler(operation: {
             try await child.value
         }, onCancel: { child.cancel() })
@@ -968,8 +1101,20 @@ final class AppModel: ObservableObject {
         switch event {
         case let .started(id, task):
             if !agents.contains(where: { $0.id == id }) {
-                agents.append(AgentCard(id: id, sessionID: sessionID, userMessageID: activeUserMessageID,
-                                        task: task, status: "Работает"))
+                let meta = pendingAgentMeta[id]
+                let indexInSession = agents.filter { $0.sessionID == sessionID }.count
+                let resolvedTitle = SubagentNaming.title(explicit: meta?.title, task: task, index: indexInSession)
+                agents.append(AgentCard(
+                    id: id,
+                    sessionID: sessionID,
+                    userMessageID: activeUserMessageID,
+                    title: resolvedTitle,
+                    task: task,
+                    modelName: meta?.modelName ?? "",
+                    effortTitle: meta?.effortTitle ?? "",
+                    startedAt: Date(),
+                    status: "Работает"
+                ))
             }
         case let .activity(id, event):
             guard let index = agents.firstIndex(where: { $0.id == id }) else { return }
@@ -982,15 +1127,21 @@ final class AppModel: ObservableObject {
             case let .toolFinished(callID, result):
                 agents[index].status = "Работает"
                 append(ChatMessage(role: "tool", text: "[\(id)/\(callID)] \(result)"), sessionID: sessionID)
-            case .route, .modelRequest, .modelIdentity, .conversation: break
+            case let .modelIdentity(actual, _):
+                if let actual, !actual.isEmpty {
+                    agents[index].modelName = actual
+                }
+            case .route, .modelRequest, .conversation: break
             }
         case let .finished(id, result):
             guard let index = agents.firstIndex(where: { $0.id == id }) else { return }
             agents[index].status = "Завершён"
+            agents[index].finishedAt = Date()
             agents[index].detail = result
         case let .failed(id, reason):
             guard let index = agents.firstIndex(where: { $0.id == id }) else { return }
             agents[index].status = "Ошибка"
+            agents[index].finishedAt = Date()
             agents[index].detail = reason
         }
     }

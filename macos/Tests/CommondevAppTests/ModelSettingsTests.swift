@@ -57,6 +57,8 @@ final class ModelSettingsTests: XCTestCase {
         XCTAssertEqual(origin, KeychainStore.account(for: "https://a.example/two"))
         var draft = ModelSettingsDraft(useFreeModel: false, endpoint: "https://a.example/one",
                                        modelName: "model", apiKey: "first", supportsReasoningEffort: true,
+                                       frontierEndpoint: "", frontierModel: "", frontierAPIKey: "",
+                                       supportsFrontierReasoningEffort: false,
                                        readKey: { $0 == origin ? "first" : "" })
         draft.endpoint = "https://a.example/two"
         XCTAssertEqual(draft.apiKey, "first")

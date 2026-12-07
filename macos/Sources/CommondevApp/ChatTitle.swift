@@ -28,3 +28,22 @@ enum ChatTitle {
         return title
     }
 }
+
+enum NextPromptSuggestion {
+    static func generate(userPrompt: String, assistantReply: String, using client: OpenAICompatibleClient) async throws -> String? {
+        let reply = try await client.complete(messages: [
+            ["role": .string("system"), "content": .string(
+                "Predict the single most likely next follow-up prompt or question the user would ask after this exchange. Write it from the user's perspective in the user's language, concise (4–12 words, max 80 chars), on one line, without quotes, bullets, or explanations."
+            )],
+            ["role": .string("user"), "content": .string(
+                "User: \(String(userPrompt.prefix(1_000)))\n\nAssistant: \(String(assistantReply.prefix(2_000)))"
+            )]
+        ], tools: [], reasoningEffort: .low)
+        let suggestion = reply.text
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "\"«»“”"))
+        guard reply.toolCalls.isEmpty, !suggestion.isEmpty, suggestion.count <= 90,
+              !suggestion.contains(where: \.isNewline) else { return nil }
+        return suggestion
+    }
+}

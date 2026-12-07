@@ -65,6 +65,7 @@ struct ActivityDisclosure: View {
     let entries: [ChatMessage]
     var agents: [AgentCard] = []
     var stopAgent: (UUID) -> Void = { _ in }
+    var openAgent: (UUID) -> Void = { _ in }
     @State private var expanded = false
 
     // Start and result records share a bracketed call ID in both current and older histories.
@@ -97,17 +98,38 @@ struct ActivityDisclosure: View {
             if expanded {
                 VStack(alignment: .leading, spacing: 8) {
                     ForEach(agents) { agent in
-                        HStack(alignment: .top) {
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(agent.task).font(.subheadline.weight(.medium))
-                                Text(agent.status).font(.caption)
-                                if !agent.detail.isEmpty { Text(agent.detail).font(.caption).textSelection(.enabled) }
+                        Button {
+                            openAgent(agent.id)
+                        } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: "sparkle")
+                                    .font(.caption)
+                                    .foregroundStyle(Color.accentColor)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(agent.title)
+                                        .font(.subheadline.weight(.medium))
+                                        .lineLimit(1)
+                                    Text(agent.status)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                if agent.canStop {
+                                    Button("Остановить") { stopAgent(agent.id) }
+                                        .buttonStyle(.bordered)
+                                        .controlSize(.mini)
+                                } else {
+                                    Image(systemName: "chevron.right")
+                                        .font(.caption2)
+                                        .foregroundStyle(.tertiary)
+                                }
                             }
-                            Spacer()
-                            if agent.canStop {
-                                Button("Остановить") { stopAgent(agent.id) }
-                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 7)
+                            .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 8))
+                            .contentShape(Rectangle())
                         }
+                        .buttonStyle(.plain)
                     }
                     ForEach(entries) { entry in
                         Text(entry.text)

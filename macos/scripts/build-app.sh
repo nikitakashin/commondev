@@ -61,6 +61,9 @@ fi
 mkdir -p "$destination/Contents/MacOS" "$destination/Contents/Resources"
 cp "$binary_dir/CommondevApp" "$destination/Contents/MacOS/CommondevApp"
 cp -R "$binary_dir/Commondev_CommondevApp.bundle" "$destination/Contents/Resources/"
+if [ -f "$macos_dir/Sources/CommondevApp/Resources/AppIcon.icns" ]; then
+    cp "$macos_dir/Sources/CommondevApp/Resources/AppIcon.icns" "$destination/Contents/Resources/AppIcon.icns"
+fi
 cp -R "$gateway" "$destination/Contents/Resources/FreeLLMAPI"
 # Also support gateways built before the package-scope boundary was added.
 cp "$macos_dir/Sources/Gateway/Resources/package.json" "$destination/Contents/Resources/FreeLLMAPI/package.json"
@@ -87,6 +90,7 @@ cat > "$destination/Contents/Info.plist" <<PLIST
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
 <key>CFBundleExecutable</key><string>CommondevApp</string>
+<key>CFBundleIconFile</key><string>AppIcon</string>
 <key>CFBundleIdentifier</key><string>dev.commondev.app</string>
 <key>CFBundleName</key><string>commondev</string>
 <key>CFBundlePackageType</key><string>APPL</string>

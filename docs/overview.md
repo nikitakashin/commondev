@@ -14,6 +14,8 @@ Click the model and work mode control to adjust effort. Click the model name in 
 
 The app stores custom API keys in the macOS Keychain for each combination of scheme, host and port. A connection on a different origin starts with its own saved key or an empty field. When upgrading from a build that used a single shared Keychain entry, enter the key once for the intended server.
 
+Settings also offer a second, optional connection: the frontier model. When it is configured, the agent gains the `frontier_brief` tool and may hand self-contained pieces of work to that model. The frontier model only ever receives the brief written for it, never the chat or the reasons for the work, and it shares the same request budget and approvals as the main agent.
+
 ## Send and queue messages
 
 Press Enter to send and Shift+Enter for a new line. The first message gives the chat an immediate title. After its first successful reply, the selected model receives up to 2,000 characters of that message in a separate request for a short title. A manual rename takes precedence.

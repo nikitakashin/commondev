@@ -150,23 +150,33 @@ public struct OpenAICompatibleClient: Sendable {
         }
         var parser = SSECompletionParser()
         var lineData = Data()
+        func consumeBufferedLine() async throws {
+            if lineData.last == 13 { lineData.removeLast() }
+            guard let line = String(data: lineData, encoding: .utf8) else {
+                throw OpenAIClientError.invalidResponse("Invalid UTF-8 in SSE stream")
+            }
+            lineData.removeAll(keepingCapacity: true)
+            try parser.consume(line)
+            for chunk in parser.takeText() { await onText(chunk) }
+        }
         do {
             for try await byte in bytes {
                 try Task.checkCancellation()
                 if byte == 10 {
-                    if lineData.last == 13 { lineData.removeLast() }
-                    guard let line = String(data: lineData, encoding: .utf8) else {
-                        throw OpenAIClientError.invalidResponse("Invalid UTF-8 in SSE stream")
-                    }
-                    lineData.removeAll(keepingCapacity: true)
-                    try parser.consume(line)
-                    for chunk in parser.takeText() { await onText(chunk) }
+                    try await consumeBufferedLine()
                     if parser.done { break }
                 } else {
                     lineData.append(byte)
                     guard lineData.count <= 8_388_608 else {
                         throw OpenAIClientError.invalidResponse("SSE event line exceeds limit")
                     }
+                }
+            }
+            if !parser.done {
+                if !lineData.isEmpty { try await consumeBufferedLine() }
+                if !parser.done {
+                    try parser.consume("")
+                    for chunk in parser.takeText() { await onText(chunk) }
                 }
             }
         } catch {
