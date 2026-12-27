@@ -33,15 +33,6 @@ public enum Effort: String, CaseIterable, Codable, Sendable {
 
     public var maxToolCalls: Int { maxModelCalls * 2 }
 
-    /// XHigh maps to the broadly supported high value; Auto resolves before requests.
-    public var reasoningEffort: ReasoningEffort {
-        switch self {
-        case .low: return .low
-        case .auto, .medium: return .medium
-        case .high, .xhigh: return .high
-        }
-    }
-
     public var instructions: String {
         switch self {
         case .low: return "Focus on the requested change and run the most relevant check."

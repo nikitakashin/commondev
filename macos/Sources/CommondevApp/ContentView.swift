@@ -12,7 +12,7 @@ struct ContentView: View {
     @ObservedObject var model: AppModel
     @AppStorage("appearance") private var appearance = "system"
     @Environment(\.colorScheme) private var scheme
-    @State private var showHarnessInfo = false
+    @Environment(\.openWindow) private var openWindow
     @State private var confirmQueueRoute = false
     @State private var showAddMenu = false
     @State private var hoveredProject: String?
@@ -26,15 +26,12 @@ struct ContentView: View {
     @State private var resizeOrigin: CGFloat?
     @State private var composerHeight: CGFloat = 36
     @State private var isDropTargeted = false
-    @State private var scrollActivity = UserScrollActivity()
+    @State private var scrollActivity = ChatScrollActivity()
     @State private var showSubagentsPopover = false
     @State private var showSubagentsPanel = false
     @State private var userClosedSubagentsPanel = false
-    @State private var isFullScreen = false
     @State private var selectedSubagentID: UUID?
     @StateObject private var dictation = Dictation()
-
-    private let sidebarOverhang: CGFloat = 28
 
     var body: some View {
         GeometryReader { bounds in
@@ -46,16 +43,16 @@ struct ContentView: View {
                 ? (showSubagentsPanel || (!sessionAgents.isEmpty && !userClosedSubagentsPanel))
                 : showSubagentsPanel
             HStack(spacing: 0) {
-                if isFullScreen {
-                    sidebar
-                        .frame(width: width)
-                        .frame(maxHeight: .infinity)
-                        .background(TideAppearance.card.opacity(0.65))
-                        .overlay(alignment: .trailing) {
-                            Divider().opacity(0.6)
-                        }
-                        .overlay(alignment: .trailing) { resizeHandle(width: width, maximum: maximum) }
-                }
+                // Part of this window on purpose: a separate one can end up over other apps without the chat.
+                sidebar
+                    .padding(.top, 2800 / CGFloat(zoom)) // The window buttons do not scale with the content.
+                    .frame(width: width)
+                    .frame(maxHeight: .infinity)
+                    .background(TideAppearance.card.opacity(0.65))
+                    .overlay(alignment: .trailing) {
+                        Divider().opacity(0.6)
+                    }
+                    .overlay(alignment: .trailing) { resizeHandle(width: width, maximum: maximum) }
                 VStack(spacing: 0) {
                     if let session = model.selectedSession {
                         header(rightPanelOpen: rightPanelOpen, canFitRightPanel: canFitRightPanel)
@@ -65,7 +62,6 @@ struct ContentView: View {
                         emptyState
                     }
                 }
-                .padding(.leading, isFullScreen ? 0 : max(0, width - sidebarOverhang))
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
                 if rightPanelOpen, let session = model.selectedSession {
@@ -84,38 +80,13 @@ struct ContentView: View {
                 }
             }
             .background(TideAppearance.canvas)
-            .background {
-                FloatingSidebarHost(
-                    width: width,
-                    overhang: sidebarOverhang,
-                    topInset: 46,
-                    bottomInset: 22,
-                    scale: CGFloat(zoom) / 100,
-                    isFullScreen: $isFullScreen
-                ) {
-                    sidebar
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .background { TideSidebarSurface(cornerRadius: 12) }
-                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        .overlay {
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .strokeBorder(Color.white.opacity(scheme == .dark ? 0.16 : 0.45), lineWidth: 0.75)
-                        }
-                        .overlay(alignment: .trailing) { resizeHandle(width: width, maximum: maximum) }
-                        .accentColor(TideAppearance.accent(accent))
-                        .tint(TideAppearance.accent(accent))
-                        .preferredColorScheme(appearance == "light" ? .light : appearance == "dark" ? .dark : nil)
-                }
-                .allowsHitTesting(false)
-            }
         }
         .coordinateSpace(name: "workspaceLayout")
         .ignoresSafeArea(.container, edges: .top)
+        .onReceive(model.computer.showWindow) { openWindow(id: "computer") }
+        .onReceive(model.openWindow) { openWindow(id: $0.rawValue) }
         .onChange(of: model.selectedID) { _ in dictation.cancel() }
         .onDisappear { dictation.cancel() }
-        .sheet(isPresented: $model.showSettings) {
-            SettingsSheet(model: model, harness: model.harness, showHarnessInfo: $showHarnessInfo)
-        }
         .sheet(item: $chatToRename) { chat in
             ChatRenameSheet(name: chat.displayName) { model.renameChat(chat.id, to: $0) }
         }
@@ -141,7 +112,7 @@ struct ContentView: View {
     private func resizeHandle(width: CGFloat, maximum: CGFloat) -> some View {
         Color.clear.frame(width: 6)
             .contentShape(Rectangle())
-            .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
+            .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .named("workspaceLayout"))
                 .onChanged { drag in
                     let start = resizeOrigin ?? width
                     resizeOrigin = start
@@ -159,23 +130,26 @@ struct ContentView: View {
     private var sidebar: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 10) {
-                TideMark(size: 33)
-                Text("commondev").font(.system(size: 22, weight: .semibold))
+                TideMark(size: 30)
+                Text("commondev").font(.system(size: 20, weight: .semibold))
+                    .lineLimit(1).minimumScaleFactor(0.75)
             }
-            .padding(.horizontal, 18)
-            .padding(.top, 18)
+            .padding(.horizontal, 16)
+            .padding(.top, 12)
             .padding(.bottom, 18)
 
             Button(action: model.newChat) {
                 Label("Новый чат", systemImage: "square.and.pencil")
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .tideActionStyle()
+            .buttonStyle(SidebarActionStyle())
             .keyboardShortcut("n", modifiers: .command)
             .disabled(model.isRunning || model.isPreparingWorktree)
             .padding(.horizontal, 14)
             .padding(.bottom, 14)
             ScrollView {
+                // Disable the rows, not the scroll views: a disabled ScrollView ignores the wheel.
+                let locked = model.isRunning || model.isPreparingWorktree
                 let groups = Dictionary(grouping: model.sessions, by: \.projectPath)
                 let pinned = model.sessions.filter { $0.pinned == true }
                 LazyVStack(alignment: .leading, spacing: 15) {
@@ -184,6 +158,7 @@ struct ContentView: View {
                             HStack(spacing: 4) {
                                 ForEach(pinned) { sessionRow($0, compact: true) }
                             }
+                            .disabled(locked)
                         }
                         .accessibilityLabel("Закреплённые чаты")
                     }
@@ -194,21 +169,21 @@ struct ContentView: View {
                                 projectHeading(path)
                                 ForEach(chats) { sessionRow($0) }
                             }
+                            .disabled(locked)
                         }
                     }
                 }
                 .padding(.horizontal, 8)
             }
-            .disabled(model.isRunning || model.isPreparingWorktree)
             .frame(minHeight: 0, maxHeight: .infinity)
             .layoutPriority(1)
 
-            HStack(spacing: 12) {
-                Button { model.showSettings = true } label: {
-                    Label("Настройки", systemImage: "gearshape")
+            HStack(spacing: 0) {
+                Button { model.openWindow.send(.settings) } label: {
+                    Label("Настройки", systemImage: "gearshape").fixedSize()
                 }
-                .tideActionStyle()
-                Spacer()
+                .buttonStyle(SidebarActionStyle())
+                Spacer(minLength: 4)
                 let themeLabel = scheme == .dark ? "Включить светлую тему" : "Включить тёмную тему"
                 Button {
                     appearance = scheme == .dark ? "light" : "dark"
@@ -332,6 +307,8 @@ struct ContentView: View {
                     .font(.system(size: 16, weight: .semibold))
                     .lineLimit(1).truncationMode(.tail)
                 Spacer(minLength: 0)
+                ContextUsageButton(model: model)
+                ComputerWindowButton(cursor: model.computer.cursor)
                 if !sessionAgents.isEmpty || rightPanelOpen {
                     Button {
                         showSubagentsPopover.toggle()
@@ -453,116 +430,94 @@ struct ContentView: View {
     private func transcript(_ session: ChatSession) -> some View {
         let rows = TranscriptRow.rows(for: session.messages)
         let activeStatus = model.approval != nil ? "Жду разрешения" : (model.status.isEmpty ? "Работаю" : model.status)
-        return ScrollViewReader { proxy in
-            ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
-                    if session.messages.isEmpty {
-                        chatEmptyState
-                            .frame(maxWidth: .infinity)
-                            .padding(.top, 56)
-                    }
-                    ForEach(rows) { row in
-                        transcriptRow(row, sessionID: session.id)
-                    }
-                    if model.isRunning && model.approval == nil {
-                        HStack(spacing: 8) {
-                            StreamingDotsView()
-                            if !model.status.isEmpty {
-                                Text(activeStatus)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                        .id("streaming-dots")
-                    }
-                    if let request = model.approval {
-                        ApprovalCard(request: request) { allowed in
-                            guard model.approval?.id == request.id else { return }
-                            model.resolveApproval(allowed)
-                        }
-                        .id(request.id)
-                    }
-                    Color.clear
-                        .frame(height: 1)
-                        .id("feed-bottom")
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                if session.messages.isEmpty {
+                    chatEmptyState
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, 56)
                 }
-                .frame(maxWidth: 820, alignment: .leading)
-                .padding(.horizontal, 30)
-                .padding(.vertical, 20)
-                .frame(maxWidth: .infinity)
-                .background(alignment: .topLeading) {
-                    ScrollActivityObserver(
-                        onWheel: scrollActivity.recordWheel,
-                        onBottomChange: scrollActivity.setAtBottom
+                ForEach(rows) { row in
+                    transcriptRow(row, sessionID: session.id)
+                }
+                if model.isRunning && model.approval == nil {
+                    HStack(spacing: 8) {
+                        StreamingDotsView()
+                        if !model.status.isEmpty {
+                            Text(activeStatus)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .id("streaming-dots")
+                }
+                if let request = model.approval {
+                    ApprovalCard(request: request) { allowed in
+                        guard model.approval?.id == request.id else { return }
+                        model.resolveApproval(allowed)
+                    }
+                    .id(request.id)
+                }
+                Color.clear
+                    .frame(height: 21)
+            }
+            .frame(maxWidth: 820, alignment: .leading)
+            .padding(.horizontal, 30)
+            .padding(.top, 20)
+            .frame(maxWidth: .infinity)
+            .background(alignment: .topLeading) {
+                ScrollActivityObserver(activity: scrollActivity, isRunning: model.isRunning)
+                .frame(width: 1, height: 1)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            composer
+                .background {
+                    LinearGradient(
+                        colors: [TideAppearance.canvas.opacity(0), TideAppearance.canvas.opacity(0.85), TideAppearance.canvas],
+                        startPoint: .top,
+                        endPoint: .bottom
                     )
-                    .frame(width: 1, height: 1)
                     .allowsHitTesting(false)
-                    .accessibilityHidden(true)
                 }
-            }
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                composer
-                    .background {
-                        LinearGradient(
-                            colors: [TideAppearance.canvas.opacity(0), TideAppearance.canvas.opacity(0.85), TideAppearance.canvas],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                        .allowsHitTesting(false)
+                .overlay(alignment: .top) {
+                    if !session.messages.isEmpty {
+                        ScrollToBottomControl(activity: scrollActivity, action: scrollActivity.reveal)
                     }
-                    .overlay(alignment: .top) {
-                        if !session.messages.isEmpty {
-                            ScrollToBottomControl(activity: scrollActivity) {
-                                scrollActivity.setAtBottom(true)
-                                withAnimation(.easeOut(duration: 0.2)) {
-                                    proxy.scrollTo("feed-bottom", anchor: .bottom)
-                                }
-                            }
-                        }
+                }
+        }
+        .overlay {
+            if isDropTargeted {
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(Color.accentColor, style: StrokeStyle(lineWidth: 2, dash: [7, 5]))
+                    .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .overlay {
+                        Label("Отпустите файлы, чтобы прикрепить", systemImage: "paperclip")
+                            .font(.headline)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 10)
+                            .background(.regularMaterial, in: Capsule())
                     }
+                    .padding(16)
+                    .allowsHitTesting(false)
             }
-            .overlay {
-                if isDropTargeted {
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .strokeBorder(Color.accentColor, style: StrokeStyle(lineWidth: 2, dash: [7, 5]))
-                        .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                        .overlay {
-                            Label("Отпустите файлы, чтобы прикрепить", systemImage: "paperclip")
-                                .font(.headline)
-                                .padding(.horizontal, 16)
-                                .padding(.vertical, 10)
-                                .background(.regularMaterial, in: Capsule())
-                        }
-                        .padding(16)
-                        .allowsHitTesting(false)
-                }
-            }
-            .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
-                handleDroppedFiles(providers)
-            }
-            .onChange(of: model.approval?.id) { id in
-                if let id { proxy.scrollTo(id, anchor: .bottom) }
-            }
-            .onChange(of: model.activeUserMessageID) { id in
-                if id != nil {
-                    scrollActivity.setAtBottom(true)
-                    proxy.scrollTo("feed-bottom", anchor: .bottom)
-                }
-            }
-            .onChange(of: rows.last?.id) { id in
-                if id != nil, scrollActivity.isAtBottom, !scrollActivity.isRecent, model.approval == nil {
-                    proxy.scrollTo("feed-bottom", anchor: .bottom)
-                }
-            }
-            .onChange(of: session.messages.last?.text) { _ in
-                if model.isRunning, scrollActivity.isAtBottom, !scrollActivity.isRecent, model.approval == nil {
-                    proxy.scrollTo("feed-bottom", anchor: .bottom)
-                }
-            }
-            .task(id: session.id) {
-                scrollActivity.setAtBottom(true)
-                proxy.scrollTo("feed-bottom", anchor: .bottom)
-            }
+        }
+        .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
+            handleDroppedFiles(providers)
+        }
+        .onChange(of: model.approval?.id) { id in
+            // The agent waits for this answer, so show the question even if the user has scrolled away.
+            if id != nil { scrollActivity.reveal() }
+        }
+        .onChange(of: model.activeUserMessageID) { id in
+            if id != nil { scrollActivity.reveal() }
+        }
+        .onChange(of: rows.last?.id) { _ in scrollActivity.contentChanged() }
+        .onChange(of: session.messages.last?.text) { _ in scrollActivity.contentChanged() }
+        .task(id: session.id) {
+            scrollActivity.reveal()
         }
     }
 
@@ -833,21 +788,117 @@ struct ContentView: View {
 
 }
 
-// Only the arrow observes this object. Auto-follow reads it when the chat changes.
-private final class UserScrollActivity: ObservableObject {
+/// Keeps the end of the chat in view until the user scrolls away.
+/// New content gets its height after the change that added it, so the position is corrected whenever
+/// the height changes. Only the arrow observes this object.
+@MainActor
+private final class ChatScrollActivity: ObservableObject {
     @Published private(set) var isAtBottom = true
+    var isRunning = false
+    private weak var scroll: NSScrollView?
+    private var observers: [NSObjectProtocol] = []
+    private var dragging = false
+    private var correcting = false
+    private var lastEnd: CGFloat?
     private var lastWheel = -Double.infinity
+    private var lastClick = -Double.infinity
+    private var pinnedUntil = -Double.infinity
+    private var now: Double { ProcessInfo.processInfo.systemUptime }
 
-    func setAtBottom(_ value: Bool) {
+    /// Goes to the end of the chat and stays there.
+    func reveal() {
+        dragging = false
+        lastWheel = -.infinity
+        lastClick = -.infinity
+        setAtBottom(true)
+        contentChanged()
+    }
+
+    /// The last part of an answer can be laid out just after the task has ended.
+    func contentChanged() {
+        guard isAtBottom else { return }
+        pinnedUntil = now + 1
+        correct()
+    }
+
+    func attach(to scroll: NSScrollView) {
+        guard self.scroll !== scroll, let document = scroll.documentView else { return }
+        detach()
+        self.scroll = scroll
+        scroll.contentView.postsBoundsChangedNotifications = true
+        document.postsFrameChangedNotifications = true
+        observe(NSView.boundsDidChangeNotification, scroll.contentView) { $0.update() }
+        observe(NSView.frameDidChangeNotification, document) { $0.update() }
+        observe(NSScrollView.willStartLiveScrollNotification, scroll) { $0.dragging = true }
+        observe(NSScrollView.didEndLiveScrollNotification, scroll) { $0.dragging = false; $0.update() }
+        update()
+    }
+
+    func detach() {
+        observers.forEach(NotificationCenter.default.removeObserver)
+        observers = []
+        scroll = nil
+    }
+
+    func record(_ event: NSEvent) {
+        guard let scroll, event.window === scroll.window else { return }
+        let point = scroll.convert(event.locationInWindow, from: nil)
+        guard scroll.bounds.contains(point) else { return }
+        if event.type == .scrollWheel {
+            if abs(event.scrollingDeltaY) > 0.1 || abs(event.deltaY) > 0.1 { lastWheel = now }
+        } else if point.y < scroll.bounds.height - scroll.contentView.contentInsets.bottom {
+            // A click above the message field may expand a row, which must not move away from the pointer.
+            lastClick = now
+        }
+    }
+
+    private func observe(_ name: Notification.Name, _ object: NSView, _ action: @escaping @MainActor (ChatScrollActivity) -> Void) {
+        observers.append(NotificationCenter.default.addObserver(forName: name, object: object, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { if let self { action(self) } }
+        })
+    }
+
+    private func setAtBottom(_ value: Bool) {
         if value != isAtBottom { isAtBottom = value }
     }
 
-    func recordWheel() { lastWheel = ProcessInfo.processInfo.systemUptime }
-    var isRecent: Bool { ProcessInfo.processInfo.systemUptime - lastWheel < 0.25 }
+    private var end: CGFloat? {
+        guard let scroll, let document = scroll.documentView else { return nil }
+        let clip = scroll.contentView
+        return max(-clip.contentInsets.top, document.frame.maxY + clip.contentInsets.bottom - clip.bounds.height)
+    }
+
+    private func update() {
+        guard let scroll, let end else { return }
+        let distance = end - scroll.contentView.bounds.minY
+        // With the same content and window size, only a person, or VoiceOver for them, moves the chat.
+        let resized = end != lastEnd
+        lastEnd = end
+        let userScrolls = dragging || now - lastWheel < 0.25 || (!resized && !correcting)
+        if userScrolls { setAtBottom(distance <= 24) }
+        else if isAtBottom, now - lastClick >= 0.25, isRunning || now < pinnedUntil { if distance > 1 { correct() } }
+        else { setAtBottom(distance <= 24) }
+    }
+
+    /// Runs after the current layout pass.
+    private func correct() {
+        guard !correcting else { return }
+        correcting = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.correcting = false
+            guard self.isAtBottom, !self.dragging, self.now - self.lastWheel >= 0.25,
+                  let scroll = self.scroll, let end = self.end else { return }
+            let clip = scroll.contentView
+            guard end - clip.bounds.minY > 1 else { return }
+            clip.scroll(to: NSPoint(x: clip.bounds.minX, y: end))
+            scroll.reflectScrolledClipView(clip)
+        }
+    }
 }
 
 private struct ScrollToBottomControl: View {
-    @ObservedObject var activity: UserScrollActivity
+    @ObservedObject var activity: ChatScrollActivity
     let action: () -> Void
 
     var body: some View {
@@ -874,82 +925,33 @@ private struct ScrollToBottomControl: View {
 }
 
 private struct ScrollActivityObserver: NSViewRepresentable {
-    let onWheel: () -> Void
-    let onBottomChange: (Bool) -> Void
+    let activity: ChatScrollActivity
+    let isRunning: Bool
 
     final class Coordinator {
-        var wheelMonitor: Any?
-        var boundsObserver: NSObjectProtocol?
-        var onWheel: () -> Void
-        var onBottomChange: (Bool) -> Void
-        weak var observedScrollView: NSScrollView?
-
-        init(onWheel: @escaping () -> Void, onBottomChange: @escaping (Bool) -> Void) {
-            self.onWheel = onWheel
-            self.onBottomChange = onBottomChange
-        }
-
-        func attach(from view: NSView) {
-            var current: NSView? = view
-            while let parent = current?.superview {
-                if let scroll = parent as? NSScrollView {
-                    if observedScrollView !== scroll {
-                        detachBoundsObserver()
-                        observedScrollView = scroll
-                        scroll.contentView.postsBoundsChangedNotifications = true
-                        boundsObserver = NotificationCenter.default.addObserver(
-                            forName: NSView.boundsDidChangeNotification,
-                            object: scroll.contentView,
-                            queue: .main
-                        ) { [weak self, weak scroll] _ in
-                            guard let self, let scroll, let doc = scroll.documentView else { return }
-                            let clip = scroll.contentView
-                            let bottom = doc.frame.maxY + clip.contentInsets.bottom
-                            self.onBottomChange(bottom - clip.bounds.maxY <= 24)
-                        }
-                    }
-                    return
-                }
-                current = parent
-            }
-        }
-
-        private func detachBoundsObserver() {
-            boundsObserver.map(NotificationCenter.default.removeObserver)
-            boundsObserver = nil
-        }
-
-        deinit {
-            if let wheelMonitor { NSEvent.removeMonitor(wheelMonitor) }
-            detachBoundsObserver()
-        }
+        var monitor: Any?
+        deinit { if let monitor { NSEvent.removeMonitor(monitor) } }
     }
 
-    func makeCoordinator() -> Coordinator {
-        Coordinator(onWheel: onWheel, onBottomChange: onBottomChange)
-    }
+    func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeNSView(context: Context) -> NSView {
         let view = NSView()
-        let coordinator = context.coordinator
-        coordinator.wheelMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak coordinator] event in
-            if let scroll = coordinator?.observedScrollView, let window = scroll.window,
-               event.window === window, scroll.visibleRect.contains(scroll.convert(event.locationInWindow, from: nil)),
-               abs(event.scrollingDeltaY) > 0.1 || abs(event.deltaY) > 0.1 {
-                coordinator?.onWheel()
-            }
+        context.coordinator.monitor = NSEvent.addLocalMonitorForEvents(matching: [.scrollWheel, .leftMouseDown, .leftMouseUp]) { [weak activity] event in
+            MainActor.assumeIsolated { activity?.record(event) }
             return event
         }
-        DispatchQueue.main.async {
-            context.coordinator.attach(from: view)
-        }
+        DispatchQueue.main.async { attach(from: view) }
         return view
     }
 
-    func updateNSView(_ nsView: NSView, context: Context) {
-        context.coordinator.onWheel = onWheel
-        context.coordinator.onBottomChange = onBottomChange
-        context.coordinator.attach(from: nsView)
+    func updateNSView(_ view: NSView, context: Context) {
+        activity.isRunning = isRunning
+        attach(from: view)
+    }
+
+    private func attach(from view: NSView) {
+        if let scroll = view.enclosingScrollView { activity.attach(to: scroll) }
     }
 }
 
@@ -1034,7 +1036,7 @@ struct ApprovalCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Label(request.title, systemImage: request.isEdit ? "doc.text" : "terminal")
+            Label(request.title, systemImage: request.isNative ? "macwindow" : request.isBrowser ? "globe" : request.isEdit ? "doc.text" : "terminal")
                 .font(.headline).textSelection(.enabled).padding(.horizontal, 14).padding(.top, 12)
             Text(request.location).font(.caption).foregroundStyle(.secondary)
                 .textSelection(.enabled).padding(.horizontal, 14).padding(.bottom, 10)
@@ -1045,11 +1047,13 @@ struct ApprovalCard: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 14).padding(.vertical, 10)
             }
-            .frame(height: min(180, CGFloat(request.bodyText.components(separatedBy: "\n").count) * 17 + 26))
+            // Long lines wrap, so the height comes from the text and not from a count of its lines.
+            .frame(maxHeight: 180)
+            .fixedSize(horizontal: false, vertical: true)
             .background(Color.primary.opacity(0.045))
             HStack {
                 Image(systemName: "shield.lefthalf.filled").foregroundStyle(.secondary)
-                Text(request.isEdit ? "Разрешить правку файла?" : "Разрешить команду?").font(.subheadline).foregroundStyle(.secondary)
+                Text(request.untilDone ? "Разрешить до конца задачи?" : request.isBrowser || request.isNative ? "Разрешить один раз?" : request.isEdit ? "Разрешить правку файла?" : "Разрешить команду?").font(.subheadline).foregroundStyle(.secondary)
                 Spacer()
                 Button("Отклонить") { resolve(false) }.tideActionStyle()
                 Button("Разрешить") { resolve(true) }.tideActionStyle(prominent: true)
@@ -1094,127 +1098,4 @@ private struct ChatRenameSheet: View {
         .frame(width: 360)
         .task { focused = true }
     }
-}
-
-struct SettingsSheet: View {
-    @ObservedObject var model: AppModel
-    @ObservedObject var harness: HarnessSupport
-    @Binding var showHarnessInfo: Bool
-    @State private var draft: ModelSettingsDraft
-    @State private var searchDraft: WebSearchDraft
-    @AppStorage("appearance") private var appearance = "system"
-    @AppStorage("dictationLanguage") private var dictationLanguage = "ru-RU"
-    @Environment(\.colorScheme) private var scheme
-
-    init(model: AppModel, harness: HarnessSupport, showHarnessInfo: Binding<Bool>) {
-        self.model = model
-        self.harness = harness
-        self._showHarnessInfo = showHarnessInfo
-        self._draft = State(initialValue: model.modelSettingsDraft())
-        self._searchDraft = State(initialValue: WebSearchDraft.load())
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 20) {
-            HStack {
-                Text("Настройки").font(.title2.weight(.semibold))
-                Spacer()
-                projectImage(scheme == .dark ? "lang_dark" : "lang_light")
-                    .resizable().scaledToFit().frame(width: 20, height: 20)
-                    .accessibilityHidden(true)
-                Text("Русский").font(.caption).foregroundStyle(.secondary)
-            }
-            Form {
-                Section("Модель") {
-                    Picker("Провайдер", selection: $draft.useFreeModel) {
-                        Text("Авто · бесплатные модели").tag(true)
-                        Text("Свой endpoint").tag(false)
-                    }
-                    if !draft.useFreeModel {
-                        TextField("URL chat completions", text: $draft.endpoint)
-                            .textFieldStyle(.roundedBorder)
-                        TextField("Название модели", text: $draft.modelName)
-                            .textFieldStyle(.roundedBorder)
-                        SecureField("API-ключ, если нужен", text: $draft.apiKey)
-                            .textFieldStyle(.roundedBorder)
-                        Toggle("Модель поддерживает reasoning_effort", isOn: $draft.supportsReasoningEffort)
-                        Text("Включите, если провайдер поддерживает значения low, medium и high. Для XHigh передаётся high.")
-                            .font(.caption).foregroundStyle(.secondary)
-                        Text("Например, http://localhost:11434/v1/chat/completions")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                }
-                Section("Frontier-модель") {
-                    TextField("URL chat completions", text: $draft.frontierEndpoint)
-                        .textFieldStyle(.roundedBorder)
-                    TextField("Название модели", text: $draft.frontierModel)
-                        .textFieldStyle(.roundedBorder)
-                    SecureField("API-ключ, если нужен", text: $draft.frontierAPIKey)
-                        .textFieldStyle(.roundedBorder)
-                    Toggle("Модель поддерживает reasoning_effort", isOn: $draft.supportsFrontierReasoningEffort)
-                    Text("Второе место: строгая модель, которой основной агент передаёт самодостаточные брифы. Пустой URL — выключено.")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                WebSearchSettingsSection(draft: $searchDraft)
-                Section("Ввод") {
-                    Picker("Язык диктовки", selection: $dictationLanguage) {
-                        Text("Русский").tag("ru-RU")
-                        Text("English").tag("en-US")
-                    }
-                }
-                Section("Режимы агента") {
-                    HStack {
-                        Text("Harness²")
-                        Button { showHarnessInfo = true } label: { Image(systemName: "info.circle") }
-                            .buttonStyle(.borderless).accessibilityLabel("О Harness²")
-                        Spacer()
-                        Toggle("Harness²", isOn: Binding(get: { harness.enabled }, set: { harness.setEnabled($0) }))
-                            .labelsHidden()
-                            .disabled(model.selectedSession?.project == nil)
-                    }
-                    if model.selectedSession?.project == nil {
-                        Text("Harness² доступен в чате с папкой проекта.")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                    if harness.enabled {
-                        if !harness.status.isEmpty {
-                            Text(harness.status).font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
-                }
-                Section("Оформление") {
-                    Picker("Тема", selection: $appearance) {
-                        Text("Системная").tag("system")
-                        Text("Светлая").tag("light")
-                        Text("Тёмная").tag("dark")
-                    }
-                    .pickerStyle(.segmented)
-                    TideAccentPicker()
-                    Text("Применяется сразу.")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-            }
-            .formStyle(.grouped)
-            HStack {
-                Spacer()
-                Button("Закрыть") { model.showSettings = false }
-                Button("Сохранить") { model.saveSettings(draft, searchDraft: searchDraft) }.tideActionStyle(prominent: true)
-            }
-        }
-        .padding(24)
-        .frame(width: 590, height: 630)
-        .sheet(isPresented: $showHarnessInfo) {
-            VStack(alignment: .leading, spacing: 16) {
-                Text("Что такое Harness²?").font(.title2.weight(.semibold))
-                Text("С Harness² агент пробует разные инструкции и навыки на копиях задач. Если новый подход помогает, агент применяет его в следующих задачах. Например, так он может найти более быстрый способ обнаружить причину ошибки сборки.")
-                Text("Проверки требуют дополнительных запросов к модели. Если выключить Harness², проверки остановятся и агент вернётся к стандартным инструкциям и навыкам.")
-                HStack {
-                    Spacer()
-                    Button("Закрыть") { showHarnessInfo = false }.keyboardShortcut(.cancelAction)
-                }
-            }
-            .padding(24).frame(width: 500)
-        }
-    }
-
 }

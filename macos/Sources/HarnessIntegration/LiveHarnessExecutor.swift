@@ -30,7 +30,7 @@ private actor RunTelemetry {
         case .text(let text): trace += text
         case .toolStarted(let id, let description): trace += "\n[" + id + "] " + description
         case .toolFinished(let id, let result): trace += "\n[" + id + "] " + result
-        case .route, .conversation: break
+        case .route, .conversation, .context: break
         }
     }
 

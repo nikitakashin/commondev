@@ -5,29 +5,10 @@ public struct GatewayConnection: Sendable {
     public let endpoint: URL
     public let apiKey: String
 
-    public func availableModels(session: URLSession = .shared) async throws -> [GatewayModel] {
+    public func availableModels(session: URLSession = .shared) async throws -> [CatalogModel] {
         let modelsURL = endpoint.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("models")
-        var request = URLRequest(url: modelsURL.appending(queryItems: [.init(name: "execution_status", value: "ready")]),
-                                 timeoutInterval: 10)
-        request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
-        let (data, response) = try await session.data(for: request)
-        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
-        return try GatewayModel.ready(from: data)
-    }
-}
-
-public struct GatewayModel: Decodable, Identifiable, Sendable {
-    public let id: String
-    public let name: String
-    private let available: Bool
-    private let supported_parameters: [String]?
-
-    static func ready(from data: Data) throws -> [GatewayModel] {
-        struct Catalog: Decodable { let data: [GatewayModel] }
-        var seen = Set<String>()
-        return try JSONDecoder().decode(Catalog.self, from: data).data
-            .filter { $0.available && $0.supported_parameters?.contains("tools") == true && seen.insert($0.id).inserted }
-            .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+            .appending(queryItems: [.init(name: "execution_status", value: "ready")])
+        return try CatalogModel.ready(from: await CatalogModel.fetch(modelsURL, apiKey: apiKey, session: session))
     }
 }
 

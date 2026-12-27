@@ -1,6 +1,7 @@
 import Foundation
 import XCTest
 import AgentCore
+import Gateway
 @testable import CommondevApp
 
 @MainActor
@@ -50,7 +51,7 @@ final class CustomEndpointFlowTests: XCTestCase {
     }
 
     func testEffortStatusReportsSharedBudgetsInBothModes() async throws {
-        for mode in [ChatWorkMode.high, .low, .ultracode] {
+        for mode in [ChatWorkMode.standard, .level("low"), .ultracode] {
             let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
             defer { try? FileManager.default.removeItem(at: root) }
@@ -65,8 +66,9 @@ final class CustomEndpointFlowTests: XCTestCase {
             app.selectSession(chat.id)
             app.useFreeModel = false
             app.endpoint = "https://example.test/v1/chat/completions"
-            app.modelName = "local-test"
-            XCTAssertEqual(app.selectedWorkMode, .high)
+            app.selectCustomModel(CatalogModel(id: "local-test", name: "Local", efforts: ["low", "high"]),
+                                  defaults: try XCTUnwrap(UserDefaults(suiteName: "commondev-test-effort-status")))
+            XCTAssertEqual(app.selectedWorkMode, .standard)
             app.setWorkMode(mode)
             app.draft = "Short task"
             app.send()

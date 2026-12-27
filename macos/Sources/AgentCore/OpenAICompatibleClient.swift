@@ -39,11 +39,28 @@ public struct OpenAIResponse {
     public let toolCalls: [OpenAIToolCall]
     public let routedVia: String?
     public let actualModel: String?
+    public let usage: TokenUsage?
 }
 
-/// Only opt in when the selected model and endpoint explicitly support this field.
-public enum ReasoningEffort: String, Sendable {
-    case low, medium, high
+/// `stream_options` is a common extension, not a guarantee. Remember which servers take it.
+private final class UsageSupport: @unchecked Sendable {
+    static let shared = UsageSupport()
+    private let lock = NSLock()
+    private var known: [URL: Bool] = [:]
+
+    subscript(endpoint: URL) -> Bool? {
+        get { lock.lock(); defer { lock.unlock() }; return known[endpoint] }
+        set { lock.lock(); defer { lock.unlock() }; known[endpoint] = newValue }
+    }
+}
+
+/// A `reasoning_effort` value. Providers define their own sets, so any value they publish is allowed.
+public struct ReasoningEffort: RawRepresentable, Hashable, Sendable {
+    public let rawValue: String
+    public init(rawValue: String) { self.rawValue = rawValue }
+    public static let low = ReasoningEffort(rawValue: "low")
+    public static let medium = ReasoningEffort(rawValue: "medium")
+    public static let high = ReasoningEffort(rawValue: "high")
 }
 
 public enum OpenAIClientError: LocalizedError {
@@ -68,12 +85,15 @@ public enum OpenAIClientError: LocalizedError {
 /// Executes one streaming chat completion. The caller owns message history and tool execution.
 public struct OpenAICompatibleClient: Sendable {
     private let endpoint: URL
-    private let model: String
+    private var model: String
     private let apiKey: String?
     private let session: URLSession
-    private let supportsReasoningEffort: Bool
-    private let defaultReasoningEffort: ReasoningEffort?
-    private let identifyDirectEndpoint: Bool
+    private var supportsReasoningEffort: Bool
+    private var defaultReasoningEffort: ReasoningEffort?
+    private var identifyDirectEndpoint: Bool
+    /// When known, a per-request effort outside this list is not sent.
+    private var allowedEfforts: [ReasoningEffort]?
+    private var onUsage: (@Sendable (TokenUsage?) async -> Void)?
 
     public init(endpoint: URL, model: String, apiKey: String? = nil, session: URLSession = .shared,
                 supportsReasoningEffort: Bool = false, defaultReasoningEffort: ReasoningEffort? = nil,
@@ -88,25 +108,34 @@ public struct OpenAICompatibleClient: Sendable {
     }
 
     public func selectingModel(_ model: String) -> OpenAICompatibleClient {
-        OpenAICompatibleClient(endpoint: endpoint, model: model, apiKey: apiKey, session: session,
-                               supportsReasoningEffort: supportsReasoningEffort, defaultReasoningEffort: defaultReasoningEffort,
-                               identifyDirectEndpoint: identifyDirectEndpoint)
+        var client = self
+        client.model = model
+        return client
     }
 
-    /// Call only after the user confirms that their endpoint and model support this field.
-    public func enablingReasoningEffort(_ effort: ReasoningEffort) -> OpenAICompatibleClient {
-        OpenAICompatibleClient(endpoint: endpoint, model: model, apiKey: apiKey, session: session,
-                               supportsReasoningEffort: true, defaultReasoningEffort: effort,
-                               identifyDirectEndpoint: identifyDirectEndpoint)
+    /// Call only with a value the API lists for this model.
+    public func enablingReasoningEffort(_ effort: ReasoningEffort, allowed: [ReasoningEffort]? = nil) -> OpenAICompatibleClient {
+        var client = self
+        client.supportsReasoningEffort = true
+        client.defaultReasoningEffort = effort
+        client.allowedEfforts = allowed
+        return client
     }
 
     /// Used only for an explicitly configured endpoint, never an automatic
     /// provider router. The URL fingerprint identifies the responding endpoint,
     /// not an inferred underlying provider, and does not expose URL credentials.
     public func identifyingDirectEndpoint() -> OpenAICompatibleClient {
-        OpenAICompatibleClient(endpoint: endpoint, model: model, apiKey: apiKey, session: session,
-                               supportsReasoningEffort: supportsReasoningEffort, defaultReasoningEffort: defaultReasoningEffort,
-                               identifyDirectEndpoint: true)
+        var client = self
+        client.identifyDirectEndpoint = true
+        return client
+    }
+
+    /// Called after every request the server accepted, with `nil` when the server reported no statistics.
+    public func reportingUsage(_ handler: @escaping @Sendable (TokenUsage?) async -> Void) -> OpenAICompatibleClient {
+        var client = self
+        client.onUsage = handler
+        return client
     }
 
     public func complete(
@@ -125,20 +154,28 @@ public struct OpenAICompatibleClient: Sendable {
             "messages": .array(messages.map(JSONValue.object))
         ]
         if !tools.isEmpty { payload["tools"] = .array(tools.map(JSONValue.object)) }
-        if supportsReasoningEffort, let reasoningEffort = reasoningEffort ?? defaultReasoningEffort {
+        if supportsReasoningEffort, let reasoningEffort = reasoningEffort ?? defaultReasoningEffort,
+           allowedEfforts?.contains(reasoningEffort) != false {
             payload["reasoning_effort"] = .string(reasoningEffort.rawValue)
         }
-        request.httpBody = try JSONEncoder().encode(payload)
-        let bytes: URLSession.AsyncBytes
-        let rawResponse: URLResponse
-        do {
-            (bytes, rawResponse) = try await session.bytes(for: request)
-        } catch {
-            if Self.isTimeout(error) { throw OpenAIClientError.retryableTimeout }
-            throw error
+        // Reading a very long conversation can take minutes before the first word.
+        let length = messages.reduce(0) { total, message in
+            guard case let .string(text) = message["content"] else { return total }
+            return total + text.utf8.count
         }
-        guard let response = rawResponse as? HTTPURLResponse else {
-            throw OpenAIClientError.invalidResponse("Response was not HTTP")
+        request.timeoutInterval = min(600, max(60, Double(length) / 8_000))
+        let usageSupport = UsageSupport.shared[endpoint]
+        if usageSupport != false { payload["stream_options"] = .object(["include_usage": .bool(true)]) }
+        request.httpBody = try JSONEncoder().encode(payload)
+        var (bytes, response) = try await open(request)
+        if usageSupport == nil, [400, 422].contains(response.statusCode) {
+            // The server may reject the unknown field. Ask again without it: a real error comes back the same.
+            payload["stream_options"] = nil
+            request.httpBody = try JSONEncoder().encode(payload)
+            (bytes, response) = try await open(request)
+            if (200..<300).contains(response.statusCode) { UsageSupport.shared[endpoint] = false }
+        } else if usageSupport == nil, (200..<300).contains(response.statusCode) {
+            UsageSupport.shared[endpoint] = true
         }
         guard (200..<300).contains(response.statusCode) else {
             var body = Data()
@@ -179,7 +216,15 @@ public struct OpenAICompatibleClient: Sendable {
                     for chunk in parser.takeText() { await onText(chunk) }
                 }
             }
+            try Task.checkCancellation()
+            let route = response.value(forHTTPHeaderField: "X-Routed-Via") ??
+                (identifyDirectEndpoint ? response.url.map(Self.endpointIdentity) : nil)
+            let result = try parser.finish(routedVia: route)
+            await onUsage?(result.usage)
+            return result
         } catch {
+            // The server may charge for an interrupted answer too, so count the request.
+            await onUsage?(parser.usage)
             // A partial SSE frame may contain a tool call. Never retry until it
             // has been fully parsed, even if no text has been displayed.
             if Self.isTimeout(error), lineData.isEmpty, parser.canRetry {
@@ -187,10 +232,19 @@ public struct OpenAICompatibleClient: Sendable {
             }
             throw error
         }
-        try Task.checkCancellation()
-        let route = response.value(forHTTPHeaderField: "X-Routed-Via") ??
-            (identifyDirectEndpoint ? response.url.map(Self.endpointIdentity) : nil)
-        return try parser.finish(routedVia: route)
+    }
+
+    private func open(_ request: URLRequest) async throws -> (URLSession.AsyncBytes, HTTPURLResponse) {
+        do {
+            let (bytes, response) = try await session.bytes(for: request)
+            guard let response = response as? HTTPURLResponse else {
+                throw OpenAIClientError.invalidResponse("Response was not HTTP")
+            }
+            return (bytes, response)
+        } catch {
+            if Self.isTimeout(error) { throw OpenAIClientError.retryableTimeout }
+            throw error
+        }
     }
 
     private static func endpointIdentity(_ url: URL) -> String {
@@ -225,6 +279,7 @@ private struct Fragment: Decodable {
     let choices: [Choice]?
     let error: ErrorBody?
     let model: String?
+    let usage: JSONValue?
 }
 
 private struct SSECompletionParser {
@@ -235,6 +290,7 @@ private struct SSECompletionParser {
     private var reason: String?
     private var pendingText: [String] = []
     private var actualModel: String?
+    private(set) var usage: TokenUsage?
     private var receivedDelta = false
     private(set) var done = false
     var canRetry: Bool { !receivedDelta && dataLines.isEmpty && !done }
@@ -260,6 +316,8 @@ private struct SSECompletionParser {
                 }
                 actualModel = model
             }
+            // Some servers repeat a running total in every chunk. The last one is final.
+            if let reported = TokenUsage(json: fragment.usage) { usage = reported }
             for choice in fragment.choices ?? [] where (choice.index ?? 0) == 0 {
                 if choice.delta != nil { receivedDelta = true }
                 if let content = choice.delta?.content { text += content; pendingText.append(content) }
@@ -301,6 +359,6 @@ private struct SSECompletionParser {
             }
             return OpenAIToolCall(id: parts.id, name: parts.name, argumentsJSON: parts.arguments)
         }
-        return OpenAIResponse(text: text, toolCalls: calls, routedVia: routedVia, actualModel: actualModel)
+        return OpenAIResponse(text: text, toolCalls: calls, routedVia: routedVia, actualModel: actualModel, usage: usage)
     }
 }

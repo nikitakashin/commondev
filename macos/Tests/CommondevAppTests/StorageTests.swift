@@ -54,7 +54,7 @@ final class StorageTests: XCTestCase {
         app.newChat()
         let first = try XCTUnwrap(app.selectedID)
         XCTAssertNil(app.selectedSession?.project)
-        XCTAssertEqual(app.selectedWorkMode, .high)
+        XCTAssertEqual(app.selectedWorkMode, .standard)
         app.draft = "Оставить в первом чате"
         app.setProjectFolder(root)
 
@@ -67,7 +67,7 @@ final class StorageTests: XCTestCase {
         app.setWorkMode(.ultracode)
         app.selectSession(first)
         XCTAssertEqual(app.draft, "Оставить в первом чате")
-        XCTAssertEqual(app.selectedWorkMode, .high)
+        XCTAssertEqual(app.selectedWorkMode, .standard)
         app.setProjectFolder(nil)
 
         let restored = AppModel(storageRoot: root)
@@ -77,7 +77,7 @@ final class StorageTests: XCTestCase {
         XCTAssertEqual(restored.selectedWorkMode, .ultracode)
         restored.selectSession(first)
         XCTAssertNil(restored.selectedSession?.project)
-        XCTAssertEqual(ChatSession(name: "legacy", effortRaw: "auto").workMode, .high)
+        XCTAssertEqual(ChatSession(name: "legacy").workMode, .standard)
     }
 
     @MainActor
@@ -142,7 +142,7 @@ final class StorageTests: XCTestCase {
         let chat = ChatSession(name: "test", projectPath: root.path)
         app.sessions = [chat]
         app.selectSession(chat.id)
-        app.setWorkMode(.medium)
+        app.setWorkMode(.ultracode)
         let store = SessionStore(root: root)
         for _ in 0..<64 { app.handle(.text("a"), sessionID: chat.id) }
         XCTAssertTrue(try store.load()[0].messages.isEmpty)

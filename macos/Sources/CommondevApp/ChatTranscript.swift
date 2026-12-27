@@ -80,6 +80,9 @@ struct ActivityDisclosure: View {
             }
         }
         if !hasTools && !hasAgents { return "Параметры ответа" }
+        if entries.contains(where: { $0.role == "tool" && $0.text.contains("] computer_use · ") }) {
+            return "Интерфейс и действия агента · \(calls.count)"
+        }
         if entries.contains(where: { $0.role == "tool" && $0.text.hasSuffix("] web_search") }) {
             return "Веб-поиск и действия агента · \(calls.count)"
         }
@@ -189,6 +192,17 @@ struct ActivityDisclosure: View {
     }
 
     static func toolLabel(_ text: String) -> String {
+        if let action = text.components(separatedBy: "] computer_use · ").dropFirst().first {
+            let titles = [
+                "attachApp": "Подключение к приложению", "open": "Открытие страницы", "observe": "Осмотр окна", "screenshot": "Локальный снимок",
+                "moveTo": "Движение курсора", "hover": "Наведение", "click": "Нажатие",
+                "doubleClick": "Двойное нажатие", "rightClick": "Нажатие правой кнопкой",
+                "typeText": "Ввод текста", "pressKey": "Клавиатура", "scroll": "Прокрутка",
+                "dragAndDrop": "Перетаскивание", "waitFor": "Ожидание элемента",
+                "batch": "Несколько шагов"
+            ]
+            if let title = titles[action] { return "Computer Use · " + title }
+        }
         if text.hasSuffix("] web_search") { return "Поиск источников в интернете" }
         if text.hasSuffix("] web_fetch") { return "Чтение веб-страницы" }
         return text

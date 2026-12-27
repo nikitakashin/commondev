@@ -14,7 +14,23 @@ final class EmbeddedGatewayTests: XCTestCase {
           {"id":"chat","name":"Chat","available":true,"supported_parameters":["temperature"]}
         ]}
         """#
-        XCTAssertEqual(try GatewayModel.ready(from: Data(fixture.utf8)).map(\.id), ["a", "z"])
+        XCTAssertEqual(try CatalogModel.ready(from: Data(fixture.utf8)).map(\.id), ["a", "z"])
+    }
+
+    func testCatalogReadsPublishedEffortFormats() throws {
+        let fixture = #"""
+        {"data":[
+          {"id":"a","reasoning":{"supported_efforts":["turbo","xhigh","low"],"default_effort":"low"}},
+          {"id":"b","supported_reasoning_levels":[{"effort":"high"},{"effort":"minimal"}]},
+          {"id":"c","reasoning":{"mandatory":false},"supported_parameters":["tools","reasoning_effort"]}
+        ]}
+        """#
+        let models = try CatalogModel.usable(from: Data(fixture.utf8))
+        XCTAssertEqual(models.map(\.efforts), [["low", "xhigh", "turbo"], ["minimal", "high"], []])
+        XCTAssertEqual(models[0].defaultEffort, "low")
+        XCTAssertEqual(CatalogModel.modelsURL(forChatEndpoint: "https://a.test/v1/openai/chat/completions")?.absoluteString,
+                       "https://a.test/v1/openai/models")
+        XCTAssertNil(CatalogModel.modelsURL(forChatEndpoint: "https://a.test/v1/responses"))
     }
 
     private func makeResources(nodeScript: String) throws -> (URL, URL) {

@@ -48,7 +48,7 @@ enum WebSearchKeychain {
     }
 }
 
-struct WebSearchDraft {
+struct WebSearchDraft: Equatable {
     static let providers = ["exa", "parallel", "you", "tavily", "firecrawl", "tinyfish", "github", "wikipedia", "europepmc", "openalex"]
     static let providersWithKeys = ["exa", "tavily", "parallel", "firecrawl", "tinyfish", "openalex"]
     static let names = [
@@ -93,6 +93,8 @@ struct WebSearchDraft {
         draft.originalKeys = draft.keys
         return draft
     }
+
+    mutating func markSaved() { originalKeys = keys }
 
     func save(defaults: UserDefaults = .standard) throws {
         let changed = Self.providersWithKeys.filter { keys[$0] != originalKeys[$0] }
@@ -151,74 +153,104 @@ final class WebSearchServiceCache {
     }
 }
 
-struct WebSearchSettingsSection: View {
-    @Binding var draft: WebSearchDraft
+struct WebSearchSettingsPane: View {
+    @ObservedObject var model: AppModel
+    @State private var draft = WebSearchDraft()
+    @State private var saved: WebSearchDraft?
     @State private var testing: String?
     @State private var testResults: [String: String] = [:]
+    @State private var editingKey: String?
 
     var body: some View {
-        Section("Веб-поиск") {
-            Toggle("Разрешить агенту искать в интернете", isOn: $draft.enabled)
+        Group {
+            Section {
+                SettingToggle(title: "Искать в интернете",
+                              detail: "Включённые сервисы получают поисковые запросы и адреса страниц.", isOn: $draft.enabled)
+                if draft.enabled {
+                    Picker("Какой сервис использовать", selection: $draft.mode) {
+                        Text("Автоматически").tag(WebSearchMode.auto)
+                        Text("Случайный").tag(WebSearchMode.random)
+                        Text("Выбрать самому").tag(WebSearchMode.manual)
+                    }
+                    if draft.mode == .manual {
+                        Picker("Основной сервис", selection: $draft.manualProvider) {
+                            ForEach(WebSearchDraft.providers, id: \.self) { Text(name($0)).tag($0) }
+                        }
+                    }
+                }
+            }
             if draft.enabled {
-                Text("Выбранные сервисы получают поисковые запросы и адреса страниц. Используйте публичные данные.")
-                    .font(.caption).foregroundStyle(.secondary)
-                Picker("Выбор сервиса", selection: $draft.mode) {
-                    Text("Автоматически").tag(WebSearchMode.auto)
-                    Text("Случайно").tag(WebSearchMode.random)
-                    Text("Вручную").tag(WebSearchMode.manual)
+                Section("Сервисы") { ForEach(WebSearchDraft.providers, id: \.self, content: service) }
+                Section("Чтение страниц") {
+                    SettingToggle(title: "Jina Reader", detail: "Запасной способ открыть найденную страницу.", isOn: $draft.jinaReaderEnabled)
+                    Stepper("Ждать ответа: \(Int(draft.timeout)) с", value: $draft.timeout, in: 5...60, step: 5)
                 }
-                if draft.mode == .manual {
-                    Picker("Основной сервис", selection: $draft.manualProvider) {
-                        ForEach(WebSearchDraft.providers, id: \.self) { id in Text(name(id)).tag(id) }
-                    }
-                    Text("При ошибке поиск может продолжиться через другой включённый сервис.")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                ForEach(WebSearchDraft.providers, id: \.self) { id in
-                    DisclosureGroup {
-                        if let detail = providerDetail(id) {
-                            Text(detail).font(.caption).foregroundStyle(.secondary)
-                        }
-                        if WebSearchDraft.providersWithKeys.contains(id) {
-                            SecureField("Ключ \(name(id))", text: Binding(
-                                get: { draft.keys[id] ?? "" }, set: {
-                                    if draft.keys[id] != $0 { draft.keyedProviders.remove(id) }
-                                    draft.keys[id] = $0
-                                    draft.keyReadErrors.removeValue(forKey: id)
-                                    testResults[id] = nil
-                                }))
-                                .textFieldStyle(.roundedBorder)
-                            Toggle("Использовать ключ с возможными расходами", isOn: Binding(
-                                get: { draft.keyedProviders.contains(id) },
-                                set: { if $0 { draft.keyedProviders.insert(id) } else { draft.keyedProviders.remove(id) } }))
-                                .disabled(!draft.keyedProviders.contains(id) && (draft.keys[id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                            if let error = draft.keyReadErrors[id] {
-                                Text("Не удалось прочитать ключ из Keychain: \(error)")
-                                    .font(.caption).foregroundStyle(.red)
-                            }
-                        }
-                        HStack {
-                            Toggle(name(id), isOn: Binding(
-                                get: { draft.enabledProviders.contains(id) },
-                                set: { enabled in
-                                    if enabled { draft.enabledProviders.insert(id) } else { draft.enabledProviders.remove(id) }
-                                }))
-                            Button(testing == id ? "Проверка…" : "Проверить") { test(id) }
-                                .disabled(testing != nil || (draft.keyedProviders.contains(id) && draft.keyReadErrors[id] != nil))
-                        }
-                        if let result = testResults[id] {
-                            Text(result).font(.caption).textSelection(.enabled)
-                        }
-                    } label: {
-                        LabeledContent(name(id), value: draft.enabledProviders.contains(id) ? "Включён" : "Выключен")
-                    }
-                }
-                Toggle("Разрешить Jina Reader для чтения страниц", isOn: $draft.jinaReaderEnabled)
-                Stepper("Таймаут: \(Int(draft.timeout)) с", value: $draft.timeout, in: 5...60, step: 5)
-                Text("Проверка отправляет тестовый запрос выбранному сервису. Ключи хранятся в Keychain.")
-                    .font(.caption).foregroundStyle(.secondary)
             }
         }
+        .onAppear {
+            guard saved == nil else { return }
+            draft = WebSearchDraft.load()
+            saved = draft
+        }
+        .task(id: draft) {
+            // Wait for a pause so that a key is not written on every keystroke.
+            do { try await Task.sleep(nanoseconds: 600_000_000) } catch { return }
+            saveIfNeeded()
+        }
+        .onDisappear(perform: saveIfNeeded)
+    }
+
+    private func saveIfNeeded() {
+        guard let saved, saved != draft else { return }
+        model.saveSearchSettings(draft)
+        draft.markSaved()
+        self.saved = draft
+    }
+
+    private func service(_ id: String) -> some View {
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(name(id))
+                if let note = testResults[id] ?? draft.keyReadErrors[id] ?? providerDetail(id) {
+                    Text(note).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Spacer(minLength: 8)
+            if WebSearchDraft.providersWithKeys.contains(id) {
+                Button((draft.keys[id] ?? "").isEmpty ? "Добавить ключ" : "Ключ") { editingKey = id }
+                    .popover(isPresented: Binding(get: { editingKey == id }, set: { if !$0 { editingKey = nil } })) { keyEditor(id) }
+            }
+            Button(testing == id ? "Проверяю…" : "Проверить") { test(id) }
+                .disabled(testing != nil || (draft.keyedProviders.contains(id) && draft.keyReadErrors[id] != nil))
+            Toggle(name(id), isOn: Binding(
+                get: { draft.enabledProviders.contains(id) },
+                set: { if $0 { draft.enabledProviders.insert(id) } else { draft.enabledProviders.remove(id) } }))
+                .labelsHidden().toggleStyle(.switch)
+        }
+        .controlSize(.small)
+    }
+
+    private func keyEditor(_ id: String) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Ключ \(name(id))").font(.headline)
+            SecureField("API-ключ", text: Binding(
+                get: { draft.keys[id] ?? "" }, set: {
+                    // A new key needs its own consent to spend money.
+                    if draft.keys[id] != $0 { draft.keyedProviders.remove(id) }
+                    draft.keys[id] = $0
+                    draft.keyReadErrors.removeValue(forKey: id)
+                    testResults[id] = nil
+                }))
+                .textFieldStyle(.roundedBorder)
+            Toggle("Использовать этот ключ", isOn: Binding(
+                get: { draft.keyedProviders.contains(id) },
+                set: { if $0 { draft.keyedProviders.insert(id) } else { draft.keyedProviders.remove(id) } }))
+                .disabled(!draft.keyedProviders.contains(id) && (draft.keys[id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            Text("Запросы с ключом могут быть платными. Ключ хранится в Keychain.")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(16)
+        .frame(width: 300)
     }
 
     private func name(_ id: String) -> String {
@@ -249,9 +281,9 @@ struct WebSearchSettingsSection: View {
             do {
                 let query = ["europepmc", "openalex"].contains(id) ? "protein structure prediction" : "OpenAI"
                 let response = try await WebSearchService(settings: settings).search(query: query, maxResults: 1)
-                testResults[id] = "Доступен · результатов: \(response.results.count)"
+                testResults[id] = "Работает"
             } catch {
-                testResults[id] = "Не удалось проверить: \(error.localizedDescription)"
+                testResults[id] = error.localizedDescription
             }
             testing = nil
         }

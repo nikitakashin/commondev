@@ -47,7 +47,7 @@ struct CommondevLive {
                         print("[\(id)] Result: \(result)")
                     case .route(let route):
                         print("\nRoute: \(route)")
-                    case .modelRequest, .modelIdentity, .conversation:
+                    case .modelRequest, .modelIdentity, .conversation, .context:
                         break
                     }
                 },

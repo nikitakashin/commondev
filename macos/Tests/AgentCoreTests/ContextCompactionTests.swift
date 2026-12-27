@@ -18,7 +18,7 @@ final class ContextCompactionTests: XCTestCase {
             ["role": .string("assistant"), "content": .null,
              "tool_calls": .array([.object(["id": .string("old-call"), "type": .string("function"),
                  "function": .object(["name": .string("read_file"), "arguments": .string("{}")])])])],
-            ["role": .string("tool"), "tool_call_id": .string("old-call"), "content": .string("old result")],
+            ["role": .string("tool"), "tool_call_id": .string("old-call"), "content": .string(String(repeating: "old result ", count: 100))],
             ["role": .string("user"), "content": .string("recent question")],
             ["role": .string("assistant"), "content": .string("recent answer")]
         ]
@@ -36,8 +36,8 @@ final class ContextCompactionTests: XCTestCase {
         XCTAssertEqual(full.prefix(first.count).map { $0 }, first)
         let normal = try XCTUnwrap(CompactionMock.requests.last)
         let messages = try Self.messages(in: normal)
-        XCTAssertEqual(messages[1]["role"] as? String, "system")
-        XCTAssertTrue((messages[1]["content"] as? String ?? "").contains("Compact summary"))
+        XCTAssertEqual(messages.filter { $0["role"] as? String == "system" }.count, 1, "Some chat templates reject a second system message")
+        XCTAssertTrue((messages[0]["content"] as? String ?? "").contains("Compact summary"))
         XCTAssertFalse(messages.contains { ($0["tool_call_id"] as? String) == "old-call" })
         XCTAssertTrue(messages.contains { ($0["content"] as? String) == "recent question" })
         let count = CompactionMock.requests.count
@@ -58,8 +58,8 @@ final class ContextCompactionTests: XCTestCase {
                                       summary: "summary")
         var changed = history
         changed[0]["content"] = .string("modified")
-        let system: [String: JSONValue] = ["role": .string("system"), "content": .string("system")]
-        XCTAssertEqual(ContextCompactor.activeMessages(system: system, history: changed, state: state), [system] + changed)
+        XCTAssertTrue(state.applies(to: history))
+        XCTAssertFalse(state.applies(to: changed))
     }
 
     func testFailedSummaryDoesNotPublishCompaction() async throws {
@@ -83,7 +83,7 @@ final class ContextCompactionTests: XCTestCase {
         XCTAssertNil(state)
     }
 
-    func testBudgetExhaustionRetainsCompletedTurnCheckpoint() async throws {
+    func testCompactionLeavesRequestsForTheTask() async throws {
         CompactionMock.requests = []
         CompactionMock.failSummary = false
         let capture = CompactionCapture()
@@ -97,13 +97,11 @@ final class ContextCompactionTests: XCTestCase {
             ["role": .string("assistant"), "content": .string("second")],
             ["role": .string("user"), "content": .string("recent")]
         ]
-        do {
-            _ = try await agent.run(task: String(repeating: "c", count: 400), history: history)
-            XCTFail("Expected budget exhaustion")
-        } catch {
-            let saved = await capture.compaction()
-            XCTAssertEqual(saved?.coveredCount, 2)
-        }
+        let answer = try await agent.run(task: String(repeating: "c", count: 400), history: history)
+        XCTAssertEqual(answer, "Done")
+        XCTAssertEqual(CompactionMock.requests.count, 2)
+        let saved = await capture.compaction()
+        XCTAssertGreaterThanOrEqual(saved?.coveredCount ?? 0, 2)
     }
 
     func testLargeToolResultsAreShortenedTogetherWithoutChangingHistoryOrOrdering() throws {

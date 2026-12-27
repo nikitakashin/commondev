@@ -66,6 +66,7 @@ public enum SubagentRunner {
         readOnly: Bool = false,
         systemInstructions: String = "",
         webSearch: WebSearchService? = WebSearchService.shared,
+        contextBudget: ContextBudget? = nil,
         onEvent: @escaping (SubagentEvent) async -> Void,
         approve: @escaping (UUID, ApprovalRequest) async -> Bool
     ) async throws -> String {
@@ -87,7 +88,8 @@ public enum SubagentRunner {
             systemInstructions: "\(scope)\n\(systemInstructions)",
             requestBudget: requestBudget,
             webSearch: webSearch,
-            reservedModelCalls: reservedModelCalls
+            reservedModelCalls: reservedModelCalls,
+            contextBudget: contextBudget
         )
         do {
             let answer = try await agent.run(task: task)
@@ -117,6 +119,8 @@ public enum UltracodeRunner {
         onCompaction: @escaping (ContextCompaction) async -> Void = { _ in },
         registry: SubagentRegistry? = nil,
         webSearch: WebSearchService? = WebSearchService.shared,
+        contextBudget: ContextBudget? = nil,
+        computerUse: ComputerUseHandler? = nil,
         onEvent: @escaping (UltracodeEvent) async -> Void,
         approve: @escaping (UUID?, ApprovalRequest) async -> Bool
     ) async throws -> UltracodeResult {
@@ -160,6 +164,7 @@ public enum UltracodeRunner {
                             readOnly: readOnly,
                             systemInstructions: systemInstructions,
                             webSearch: webSearch,
+                            contextBudget: contextBudget,
                             onEvent: { await onEvent(.subagent($0)) },
                             approve: { id, request in await approve(id, request) }
                             )
@@ -186,7 +191,11 @@ public enum UltracodeRunner {
         // Unused research calls remain available to the main agent. Reserve
         // five for the final review, whose limit becomes the true remainder.
         let mainBudget = await requestBudget.remainingModelCalls() - 5
-        let notes = zip(tasks, outcomes).map { "Задача: \($0.0)\nРезультат: \($0.1)" }.joined(separator: "\n\n")
+        // The notes become instructions, which cannot be summarized later.
+        let noteLimit = max(4_000, (contextBudget?.bytes() ?? LiveAgent.defaultContextByteLimit) / 8)
+        let notes = zip(tasks, outcomes).map {
+            "Задача: \($0.0)\nРезультат: \(ContextCompactor.clipped($0.1, maxBytes: noteLimit, marker: "\n… [shortened] …\n"))"
+        }.joined(separator: "\n\n")
         let nextStep = readOnly ? "Propose a plan for the user's request." : "Perform the user's request."
         let main = LiveAgent(
             workspace: workspace, client: client, global: global, readOnly: readOnly, onEvent: { await onEvent(.main($0)) },
@@ -194,6 +203,8 @@ public enum UltracodeRunner {
             systemInstructions: "\(systemInstructions)\nConsider the following subagent research and verify it as needed. \(nextStep)\n\(notes)",
             requestBudget: requestBudget,
             webSearch: webSearch,
+            computerUse: computerUse,
+            contextBudget: contextBudget,
             onCompaction: onCompaction
         )
         let answer = try await main.run(task: task, history: history, resumeCompaction: resumeCompaction)
@@ -216,6 +227,7 @@ public enum UltracodeRunner {
                 readOnly: readOnly,
                 systemInstructions: systemInstructions,
                 webSearch: webSearch,
+                contextBudget: contextBudget,
                 onEvent: { event in
                     await onEvent(.subagent(event))
                     if case .activity(_, let activity) = event { await onEvent(.review(activity)) }

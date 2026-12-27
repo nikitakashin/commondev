@@ -10,11 +10,10 @@ Use Cmd+Plus and Cmd+Minus to change the window's zoom by 10 percentage points, 
 
 ## Choose a connection
 
-Click the model and work mode control to adjust effort. Click the model name in that panel to open the model list and settings. Automatic selection uses the local FreeLLMAPI gateway. The list also offers available gateway models that support tools and your configured custom model. The first gateway start needs network access to prepare the catalog. For a custom provider, enter its full chat completions URL, model name and optional API key. Chat history and tool results form part of the requests to the selected model.
+Click the model control to choose a provider, a model and an effort. The gear opens the provider list, where you can add, check, edit and delete OpenAI-compatible servers. Each provider keeps its own key and last used model. The list of known services comes from [models.dev](https://models.dev), downloaded when you open the provider window or use a custom provider and refreshed at most once a day. The request contains no key or chat data. Models come from the provider's own server. models.dev fills in missing names, context sizes, prices and effort levels, and supplies the model list when the server has none. A server that models.dev does not list gets only model names and, where all providers agree, context sizes. Models that need another protocol or cannot call tools are hidden. Effort levels appear only when the API or models.dev lists them for that model. Otherwise you can choose the default or Ultracode. Automatic selection uses the local FreeLLMAPI gateway. The list also offers available gateway models that support tools and your configured custom model. The first gateway start needs network access to prepare the catalog. For a custom provider, enter its full chat completions URL, model name and optional API key. Chat history and tool results form part of the requests to the selected model.
 
 The app stores custom API keys in the macOS Keychain for each combination of scheme, host and port. A connection on a different origin starts with its own saved key or an empty field. When upgrading from a build that used a single shared Keychain entry, enter the key once for the intended server.
 
-Settings also offer a second, optional connection: the frontier model. When it is configured, the agent gains the `frontier_brief` tool and may hand self-contained pieces of work to that model. The frontier model only ever receives the brief written for it, never the chat or the reasons for the work, and it shares the same request budget and approvals as the main agent.
 
 ## Send and queue messages
 
@@ -30,7 +29,17 @@ The microphone button transcribes speech into the draft for editing before sendi
 
 ## How a task runs
 
-The [agent core](../macos/Sources/AgentCore) streams model responses, searches and reads project files, inspects Git changes and manages tool calls. The permission menu defaults to asking before edits and shell commands. With a folder selected, you can allow built-in file edits inside the project and keep command approvals. Full access allows edits and commands with the operating-system permissions of the app. Permission settings apply to one chat and reset when its folder changes or the app quits.
+The [agent core](../macos/Sources/AgentCore) streams model responses, searches and reads project files, inspects Git changes and manages tool calls. The permission menu defaults to asking before edits and shell commands. With a folder selected, you can allow built-in file edits inside the project and keep command approvals. Full access allows edits and commands with the operating-system permissions of the app. You can change the permission while the agent works. The new setting also answers waiting requests that it allows. Permission settings apply to one chat and reset when its folder changes or the app quits.
+
+## Context and cost
+
+The ring in the chat header shows how full the context is, followed by its size in tokens and the money spent in the chat. Click it for details. The breakdown covers the main agent's latest request: instructions, tool descriptions, summarized history, your messages, agent replies and tool results. The server reports the total, and the app splits it by text size. When the ring is full, the app summarizes older messages for the model. The chat itself stays complete.
+
+By default the limit is the context window of the selected model, less up to 32,000 tokens for its answer. If the window is unknown, the limit is 32,000 tokens. **Settings → General → Chat context** sets it to 400,000 tokens, 1,000,000 tokens or your own number. The model's window still applies when it is smaller.
+
+You can switch to a model with a smaller window in the middle of a chat. The next message first summarizes what does not fit, in at most eight requests, and then continues. If the server still refuses the size, the app lowers the limit and retries. If the model cannot write a summary, the app keeps a short outline of requests and actions instead. After a switch back to a larger model, the original messages return when they fit.
+
+Costs include subagents, chat titles and prompt suggestions. The app uses the charge returned by the server. If there is none, it applies the model's published price and marks the sum with ≈. A sum that starts with "от" leaves out requests with an unknown price. The cache share counts only requests where the server reported cached tokens. Requests sent before this feature was added are not counted.
 
 Plan mode in the plus menu uses read-only file and Git tools and returns a plan. Turn it off when you want the agent to implement the plan.
 

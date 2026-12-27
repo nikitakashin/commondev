@@ -209,7 +209,7 @@ final class MessageQueueTests: XCTestCase {
         let session = ChatSession(name: "test", projectPath: root.path)
         model.sessions = [session]
         model.selectSession(session.id)
-        model.setWorkMode(.high)
+        model.setWorkMode(.standard)
         model.draft = "request"
         model.send()
 

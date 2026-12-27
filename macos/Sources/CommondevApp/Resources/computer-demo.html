@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="ru"><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>Проверка браузера</title>
+<style>
+*{box-sizing:border-box} body{margin:0;color:#192d37;background:#f5f7fa;font:18px -apple-system,BlinkMacSystemFont,sans-serif}
+header,main{padding:0 64px}header,.row,.task,aside{display:flex;align-items:center;gap:16px}
+header{background:white;height:76px;border-bottom:1px solid #e1e6ec;font-weight:600}
+.mark{width:32px;height:32px;border-radius:11px;background:#164c45;color:#a3ffe0;font-size:22px;text-align:center;line-height:32px}
+header small{margin-left:auto;font-size:14px;font-weight:500;color:#477268;background:#eaf7f2;border-radius:50px;padding:7px 14px}
+h1{margin:44px 0 24px;font-size:36px;letter-spacing:-1px}h2{font-size:19px;margin:0 0 18px}
+input,button,.task{font:inherit;color:inherit;border:1px solid #dae2e9;border-radius:13px;background:white;padding:15px 20px}
+input{flex:1;outline-color:#3d9781}button{cursor:pointer;border:none;background:#16765f;color:white;font-weight:600}
+button:hover{background:#105342}.row{margin-bottom:34px}
+section{display:grid;grid-template-columns:1fr 1fr;gap:22px}
+article{border-radius:20px;padding:22px;background:#e8edf3}article+article{background:#e0f2ea;color:#155747}
+.task,.zone{height:86px}.task{box-shadow:0 4px 10px #3443500b;font-weight:500;cursor:grab}
+.task:before{content:"⠿";color:#8090ab;font-size:24px}.task:hover{border-color:#7d9ac6}
+.zone{display:grid;place-items:center;border:2px dashed #a6cfc0;border-radius:14px;font-size:16px}
+.zone.full{background:white;border:0;font-weight:600;font-size:19px}
+aside{margin-top:34px;color:#536476;font-size:16px}aside:before{content:"";width:9px;height:9px;border-radius:50%;background:#44b18e}
+</style>
+<header><span class="mark">✓</span>Мои задачи<small>Локальный пример</small></header>
+<main>
+<h1>План на сегодня</h1>
+<form class="row"><input aria-label="Название задачи" placeholder="Название задачи" maxlength="50" autocomplete="off">
+<button>Добавить</button></form>
+<section>
+<article><h2>В работе</h2><div id="source"></div></article>
+<article><h2>Готово</h2><div class="zone" role="region" aria-label="Готово" data-dropzone>Перетащите задачу сюда</div></article>
+</section>
+<aside>Добавьте задачу и перенесите её в «Готово»</aside>
+</main>
+<script>
+const input = document.querySelector('input'), zone = document.querySelector('.zone'),
+  statusLine = document.querySelector('aside'), source = document.querySelector('#source');
+document.querySelector('form').onsubmit = e => {
+  e.preventDefault();
+  if (!input.value.trim()) return;
+  const task = document.createElement('div');
+  task.textContent = input.value.trim(); task.className = 'task'; task.draggable = true;
+  task.ondragstart = e => e.dataTransfer.setData('text/plain', task.textContent);
+  task.ondblclick = () => statusLine.textContent = 'Двойной клик';
+  task.oncontextmenu = e => { e.preventDefault(); statusLine.textContent = 'Контекстное меню'; };
+  source.replaceChildren(task); input.value = '';
+  statusLine.textContent = 'Задача добавлена';
+};
+zone.ondragover = e => e.preventDefault();
+zone.ondrop = e => {
+  e.preventDefault();
+  if (!source.firstChild) return;
+  zone.textContent = '✓  ' + source.textContent;
+  zone.classList.add('full'); source.replaceChildren();
+  statusLine.textContent = 'Готово! Задача перемещена';
+};
+</script>
+</html>

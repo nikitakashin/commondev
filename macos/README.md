@@ -10,7 +10,9 @@ The app bundles FreeLLMAPI and Node.js. The free model gateway needs network acc
 
 ## Custom models and file tools
 
-If your endpoint and model support `reasoning_effort`, you can enable it in Settings. The setting defaults to off and resets when you change the endpoint or model. X-High sends `high` to the provider and gives the agent a larger local budget.
+The model menu lists the models returned by the `/models` route next to your chat completions URL. Effort levels come from the same response (`reasoning.supported_efforts` or `supported_reasoning_levels`) and are sent unchanged. For known providers, levels, prices and context sizes missing from that response come from [models.dev](https://models.dev). When neither lists levels, the menu offers only the default, which sends no `reasoning_effort`, and Ultracode.
+
+Streaming requests set `stream_options.include_usage` to get token counts. If a server answers the first request with HTTP 400 or 422, the app repeats it once without that field and remembers the result until it quits. The chat cost comes from `usage.cost` in US dollars, or from the `pricing` in the model list or models.dev.
 
 Harness² uses the model identity returned by the endpoint. If the server omits the routing header, Harness² associates the experiment with the configured URL and model. A provider change behind that endpoint may go undetected.
 

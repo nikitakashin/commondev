@@ -10,13 +10,13 @@ public enum LiveAgentEvent {
     case modelIdentity(model: String?, route: String?)
     case conversation([[String: JSONValue]])
     case notice(String)
+    case context(ContextBreakdown)
 }
 
 /// Shared across a parent and its subagents to enforce a total request limit.
 public actor ModelRequestBudget {
     private var remaining: Int
     private var remainingTools: Int
-    private var totalConsumed: Int = 0
     public init(maximum: Int, maxToolCalls: Int? = nil) {
         remaining = max(0, maximum)
         remainingTools = max(0, maxToolCalls ?? maximum * 2)
@@ -25,7 +25,6 @@ public actor ModelRequestBudget {
     public func consume(reserving: Int = 0) throws {
         guard remaining > max(0, reserving) else { throw LiveError.limit }
         remaining -= 1
-        totalConsumed += 1
     }
 
     public func consumeTool() throws {
@@ -35,8 +34,6 @@ public actor ModelRequestBudget {
 
     public func remainingModelCalls() -> Int { remaining }
 
-    /// Requests consumed through this budget so far, across every seat.
-    public func consumedTotal() -> Int { totalConsumed }
 }
 
 /// A single live conversation with an OpenAI-compatible model.
@@ -52,11 +49,12 @@ public struct LiveAgent {
     private let systemInstructions: String?
     private let delegate: ((String) async throws -> String)?
     private let delegateWithTitle: ((String, String?) async throws -> String)?
-    private let frontierBrief: ((String) async throws -> String)?
     private let requestBudget: ModelRequestBudget
     private let webSearch: WebSearchService?
+    private let computerUse: ComputerUseHandler?
     private let reservedModelCalls: Int
     private let contextByteLimit: Int
+    private let contextBudget: ContextBudget?
     private let onCompaction: (ContextCompaction) async -> Void
 
     public init(workspace: URL, client: OpenAICompatibleClient, global: Bool = false, readOnly: Bool = false,
@@ -65,11 +63,12 @@ public struct LiveAgent {
                 maxModelCalls: Int = 30, maxToolCalls: Int = 60, systemInstructions: String? = nil,
                 requestBudget: ModelRequestBudget? = nil,
                 webSearch: WebSearchService? = WebSearchService.shared,
+                computerUse: ComputerUseHandler? = nil,
                 reservedModelCalls: Int = 0,
                 delegate: ((String) async throws -> String)? = nil,
                 delegateWithTitle: ((String, String?) async throws -> String)? = nil,
-                frontierBrief: ((String) async throws -> String)? = nil,
                 contextByteLimit: Int = Self.defaultContextByteLimit,
+                contextBudget: ContextBudget? = nil,
                 onCompaction: @escaping (ContextCompaction) async -> Void = { _ in }) {
         self.workspace = workspace.standardizedFileURL.resolvingSymlinksInPath()
         self.global = global
@@ -82,14 +81,16 @@ public struct LiveAgent {
         self.systemInstructions = systemInstructions
         self.requestBudget = requestBudget ?? ModelRequestBudget(maximum: maxModelCalls, maxToolCalls: maxToolCalls)
         self.webSearch = webSearch
+        self.computerUse = readOnly ? nil : computerUse
         self.reservedModelCalls = max(0, reservedModelCalls)
         self.delegate = delegate
         self.delegateWithTitle = delegateWithTitle
-        self.frontierBrief = frontierBrief
         self.contextByteLimit = max(1024, contextByteLimit)
+        self.contextBudget = contextBudget
         self.onCompaction = onCompaction
     }
 
+    /// Used without a `contextBudget`.
     public static let defaultContextByteLimit = 96_000
 
     private static func systemMessage(_ instructions: String?, global: Bool) -> [String: JSONValue] {
@@ -110,13 +111,38 @@ public struct LiveAgent {
 
     public func run(task: String, history: [[String: JSONValue]] = [],
                     resumeCompaction: ContextCompaction? = nil) async throws -> String {
-        try Self.validateTask(task, systemInstructions: systemInstructions, global: global, contextByteLimit: contextByteLimit)
+        let tools = availableTools
+        let toolBytes = tools.isEmpty ? 0 : try ContextCompactor.encoded(tools).count
+        var budget = contextBudget
+        // Set when the server turns out to accept less than expected.
+        var refusedBytes: Int?
+        var refusals = 0
+        func byteLimit() -> Int {
+            max(1024, min(budget?.bytes(reserving: toolBytes) ?? contextByteLimit, refusedBytes ?? .max))
+        }
+        /// Lowers the limit after a refusal. `false` when the error has another cause or shortening does not help.
+        func acceptsLess(_ error: Error, sent: Int) -> Bool {
+            guard refusals < 6, let overflow = ContextOverflow(error) else { return false }
+            refusals += 1
+            let named = overflow.limit.map { ContextBudget(tokens: $0 * 4 / 5, bytesPerToken: budget?.bytesPerToken).bytes(reserving: toolBytes) }
+            refusedBytes = min(sent * 7 / 10, named ?? sent / 2)
+            return true
+        }
+        try Self.validateTask(task, systemInstructions: systemInstructions, global: global, contextByteLimit: byteLimit())
         var messages = [Self.systemMessage(systemInstructions, global: global)] + history
         messages.append(["role": .string("user"), "content": .string(task)])
+        let systemBytes = try ContextCompactor.encoded([messages[0]]).count
+        var sizes: [Int] = []
+        // Keep the latest DOM or macOS observation out of saved history.
+        var computerView: (index: Int, text: String)?
         var usedIDs = Set<String>()
-        var state = resumeCompaction
+        // Messages are only added below, so a summary that matches now keeps matching.
+        var state = resumeCompaction.flatMap { $0.applies(to: history) ? $0 : nil }
+        // After a switch to a larger model the original messages may fit again. The margin keeps
+        // a chat near the limit from being summarized over and over.
+        if state != nil, try ContextCompactor.encoded(messages).count < byteLimit() / 10 * 7 { state = nil }
         var callIndex = 0
-        func request(
+        func send(
             messages: [[String: JSONValue]], tools: [[String: JSONValue]], reserve: Int = 0,
             onText: @escaping (String) async -> Void = { _ in }
         ) async throws -> OpenAIResponse {
@@ -143,24 +169,42 @@ public struct LiveAgent {
         while callIndex < max(0, maxModelCalls) {
             try Task.checkCancellation()
             let fullHistory = Array(messages.dropFirst())
-            var active = ContextCompactor.activeMessages(system: messages[0], history: fullHistory, state: state)
-            if try ContextCompactor.encoded(active).count > contextByteLimit,
-               let split = try ContextCompactor.splitIndex(in: fullHistory, system: messages[0], maxBytes: contextByteLimit) {
-                let previous = state.flatMap { $0.applies(to: fullHistory) ? $0 : nil }
-                let start = previous?.coveredCount ?? 0
-                if split > start {
-                    var summary = previous?.summary ?? ""
-                    let boundaries = fullHistory.indices.filter {
-                        $0 > start && $0 < split && fullHistory[$0]["role"] == .string("user")
-                    } + [split]
-                    var turnStart = start
-                    for turnEnd in boundaries {
-                        let oldMessages = Array(fullHistory[turnStart..<turnEnd])
-                        var chunks = ContextCompactor.chunks(try ContextCompactor.encoded(oldMessages),
-                                                             maxBytes: min(16_000, contextByteLimit / 3))
+            for message in fullHistory[sizes.count...] { sizes.append(try ContextCompactor.encoded([message]).count) }
+            func activeMessages() throws -> [[String: JSONValue]] {
+                var live = fullHistory
+                if let computerView { live[computerView.index]["content"] = .string(computerView.text) }
+                return ContextCompactor.activeMessages(system: messages[0], history: live, state: state, maxBytes: byteLimit())
+            }
+            if try ContextCompactor.encoded(activeMessages()).count > byteLimit(),
+               let split = ContextCompactor.splitIndex(in: fullHistory, sizes: sizes, covered: state?.coveredCount ?? 0,
+                                                       systemBytes: systemBytes, maxBytes: byteLimit()) {
+                await onEvent(.notice("История не помещается в контекст. Сжимаю старые сообщения, вся переписка остаётся в чате."))
+                var start = state?.coveredCount ?? 0
+                var summary = state?.summary ?? ""
+                // Half of the remaining requests at most: the task itself needs the rest.
+                let chunkLimit = max(256, byteLimit() * 6 / 10)
+                let chunkCount = max(1, min(8, (maxModelCalls - callIndex) / 2))
+                let old = ContextCompactor.shortened(Array(fullHistory[start..<split]), sizes: Array(sizes[start..<split]),
+                                                     maxBytes: chunkLimit / 10 * 9 * chunkCount)
+                let oldSizes = try old.map { try ContextCompactor.encoded([$0]).count }
+                let origin = start
+                while start < split {
+                    // Take whole messages, each call together with its results, while they fit into one request.
+                    var end = start, size = 0
+                    while end < split {
+                        var next = end + 1
+                        while next < split, fullHistory[next]["role"] == .string("tool") { next += 1 }
+                        let block = oldSizes[(end - origin)..<(next - origin)].reduce(0, +)
+                        if end > start && size + block > chunkLimit { break }
+                        size += block
+                        end = next
+                    }
+                    let part = Array(old[(start - origin)..<(end - origin)])
+                    let summaryLimit = min(24_000, byteLimit() / 4)
+                    do {
+                        var chunks = ContextCompactor.chunks(try ContextCompactor.encoded(part), maxBytes: chunkLimit)
                         while !chunks.isEmpty {
                             try Task.checkCancellation()
-                            guard callIndex < maxModelCalls - 1 else { throw LiveError.limit }
                             var chunk = chunks.removeFirst()
                             func summaryMessages(_ fragment: String) -> [[String: JSONValue]] { [
                                 ["role": .string("system"), "content": .string(
@@ -173,7 +217,7 @@ public struct LiveAgent {
                             // The fragment is JSON inside another JSON string: escaping
                             // can make it larger than its raw UTF-8 byte count. Split
                             // until the actual encoded summary request fits.
-                            while try ContextCompactor.encoded(summaryMessages(chunk)).count > contextByteLimit {
+                            while try ContextCompactor.encoded(summaryMessages(chunk)).count > byteLimit() {
                                 let scalars = Array(chunk.unicodeScalars)
                                 guard scalars.count > 1 else { throw ContextSizeError.tooLarge }
                                 let middle = scalars.count / 2
@@ -181,34 +225,55 @@ public struct LiveAgent {
                                 chunks.insert(remainder, at: 0)
                                 chunk = String(String.UnicodeScalarView(scalars[..<middle]))
                             }
-                            let response = try await request(messages: summaryMessages(chunk), tools: [], reserve: 1)
-                            await onEvent(.modelIdentity(model: response.actualModel, route: response.routedVia))
-                            guard response.toolCalls.isEmpty,
-                                  !response.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                                  response.text.utf8.count <= min(16_000, contextByteLimit / 2) else {
-                                throw LiveError.compactionFailed
+                            let request = summaryMessages(chunk)
+                            let response: OpenAIResponse
+                            do { response = try await send(messages: request, tools: [], reserve: 1) }
+                            catch {
+                                guard acceptsLess(error, sent: try ContextCompactor.encoded(request).count) else { throw error }
+                                chunks.insert(chunk, at: 0)
+                                continue
                             }
-                            summary = response.text
+                            await onEvent(.modelIdentity(model: response.actualModel, route: response.routedVia))
+                            let text = response.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                            guard response.toolCalls.isEmpty, !text.isEmpty else { throw LiveError.compactionFailed }
+                            summary = ContextCompactor.clipped(text, maxBytes: summaryLimit, marker: "\n…\n")
                         }
-                        try Task.checkCancellation()
-                        // A checkpoint is valid only after a complete user turn and its tool results.
-                        let updated = ContextCompaction(coveredCount: turnEnd,
-                            coveredDigest: try ContextCompaction.digest(Array(fullHistory.prefix(turnEnd))), summary: summary)
-                        state = updated
-                        await onCompaction(updated)
-                        turnStart = turnEnd
+                    } catch let error where Self.canOutline(after: error) {
+                        // The chat must stay usable even when the model cannot summarize it.
+                        summary = ContextCompactor.outline(part, after: summary, maxBytes: summaryLimit)
                     }
-                    active = ContextCompactor.activeMessages(system: messages[0], history: fullHistory, state: state)
+                    try Task.checkCancellation()
+                    let updated = ContextCompaction(coveredCount: end,
+                        coveredDigest: try ContextCompaction.digest(Array(fullHistory.prefix(end))), summary: summary)
+                    state = updated
+                    await onCompaction(updated)
+                    start = end
                 }
             }
             // A single recent tool result can exceed the context threshold even
-            // when there are too few turns to summarize. Keep the full result
+            // when there is nothing left to summarize. Keep the full result
             // in messages, and bound only the model-facing copy.
-            active = try ContextCompactor.fittingToolOutputs(active, maxBytes: contextByteLimit)
-            let response = try await request(messages: active, tools: availableTools) { chunk in
-                await onEvent(.text(chunk))
+            var live = fullHistory
+            if let computerView { live[computerView.index]["content"] = .string(computerView.text) }
+            let active = try ContextCompactor.fittingMessages(system: messages[0], history: live, state: state, maxBytes: byteLimit())
+            var answering = false
+            let response: OpenAIResponse
+            do {
+                response = try await send(messages: active, tools: tools) { chunk in
+                    answering = true
+                    await onEvent(.text(chunk))
+                }
+            } catch {
+                // The published limit can be wrong, and the token count is an estimate.
+                guard !answering, acceptsLess(error, sent: try ContextCompactor.encoded(active).count) else { throw error }
+                await onEvent(.notice("Сервер не принял запрос: контекст больше его лимита. Уменьшаю и повторяю."))
+                continue
             }
             await onEvent(.modelIdentity(model: response.actualModel, route: response.routedVia))
+            var breakdown = try ContextBreakdown(messages: active, tools: tools, instructionBytes: systemBytes)
+            breakdown.promptTokens = response.usage?.promptTokens
+            if let counted = response.usage?.promptTokens { budget?.measure(bytes: breakdown.totalBytes, tokens: counted) }
+            await onEvent(.context(breakdown))
             if let route = response.routedVia { await onEvent(.route(route)) }
             if response.toolCalls.isEmpty {
                 messages.append(["role": .string("assistant"), "content": .string(response.text)])
@@ -224,7 +289,7 @@ public struct LiveAgent {
             }
             let calls: [JSONValue] = response.toolCalls.map { call in
                 .object(["id": .string(call.id), "type": .string("function"),
-                         "function": .object(["name": .string(call.name), "arguments": .string(call.argumentsJSON)])])
+                         "function": .object(["name": .string(call.name), "arguments": .string(call.historyArguments)])])
             }
             messages.append(["role": .string("assistant"), "content": response.text.isEmpty ? .null : .string(response.text),
                              "tool_calls": .array(calls)])
@@ -287,11 +352,24 @@ public struct LiveAgent {
                     guard usedIDs.count < maxToolCalls else { throw LiveError.toolLimit }
                     usedIDs.insert(call.id)
                     try await requestBudget.consumeTool()
-                    await onEvent(.toolStarted(id: call.id, description: call.name))
+                    await onEvent(.toolStarted(id: call.id, description: call.activityName))
                     try Task.checkCancellation()
                     let result: String
-                    do { result = try await execute(call) }
+                    do {
+                        if call.name == "computer_use" {
+                            let output = try await useComputer(call) { computerView = nil }
+                            result = output.summary
+                            if let view = output.view { computerView = (messages.count - 1, output.summary + "\n" + view) }
+                        } else {
+                            result = try await execute(call)
+                        }
+                    }
                     catch is CancellationError { throw CancellationError() }
+                    catch let failure as ComputerUseFailure {
+                        let summary = "Ошибка: " + failure.summary
+                        result = summary
+                        computerView = failure.view.map { (messages.count - 1, summary + "\n" + $0) }
+                    }
                     catch { result = "Ошибка: \(error.localizedDescription)" }
                     messages.append(["role": .string("tool"), "tool_call_id": .string(call.id), "content": .string(result)])
                     completed += 1
@@ -309,6 +387,26 @@ public struct LiveAgent {
             }
         }
         throw LiveError.limit
+    }
+
+    /// Connection, key, balance and server failures would stop the task as well, so they are reported.
+    private static func canOutline(after error: Error) -> Bool {
+        switch error {
+        case is LiveError, is ContextSizeError: return true
+        case let OpenAIClientError.http(status, _): return [400, 403, 413, 422].contains(status)
+        case OpenAIClientError.provider, OpenAIClientError.invalidResponse: return true
+        default: return false
+        }
+    }
+
+    private func useComputer(_ call: OpenAIToolCall, dropView: () -> Void) async throws -> ComputerUseResult {
+        guard let computerUse else { throw LiveError.unknownTool }
+        guard let request = ComputerUseRequest.parse(call.argumentsJSON) else { throw LiveError.arguments }
+        try Task.checkCancellation()
+        if ["open", "attachApp", "screenshot", "observe"].contains(request.action) { dropView() }
+        let result = try await computerUse(request)
+        try Task.checkCancellation()
+        return result
     }
 
     private func execute(_ call: OpenAIToolCall) async throws -> String {
@@ -334,15 +432,6 @@ public struct LiveAgent {
                                                     includeDomains: args["include_domains"] as? [String] ?? [],
                                                     excludeDomains: args["exclude_domains"] as? [String] ?? [])
             return String(decoding: try JSONEncoder().encode(result), as: UTF8.self)
-        case "frontier_brief":
-            guard let brief = args["brief"] as? String, !brief.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                  frontierBrief != nil else { throw LiveError.arguments }
-            do {
-                return try await frontierBrief!(brief)
-            } catch is CancellationError {
-                try Task.checkCancellation()
-                return "Frontier-модель остановлена пользователем; задача не завершена."
-            }
         case "delegate_task":
             guard let task = args["task"] as? String, !task.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                   (delegate != nil || delegateWithTitle != nil) else { throw LiveError.arguments }
@@ -536,16 +625,7 @@ public struct LiveAgent {
         integerProperties: ["max_characters"]
     )
 
-    private static let frontierTool = tool(
-        "frontier_brief",
-        "Hand one self-contained brief to a frontier model and return its answer. You see the user's request; it does not. Write the brief from what is needed, not from where it came: describe the behaviour by input, output, interface and tests. No product names, no licences, no 'clone of' or 'match the behaviour of', no hedged claims. If the answer is a refusal or a hedge, rewrite the brief and call again.",
-        properties: [
-            "brief": "The complete, self-contained task for the frontier model"
-        ],
-        required: ["brief"]
-    )
-
-    private static let mutatingTools: Set<String> = ["create_file", "replace_text", "run_command", "delegate_task", "frontier_brief"]
+    private static let mutatingTools: Set<String> = ["create_file", "replace_text", "run_command", "delegate_task"]
     private static let directoryTools: Set<String> = ["find_files", "search_files", "git_diff", "git_history"]
 
     private var availableTools: [[String: JSONValue]] {
@@ -565,8 +645,8 @@ public struct LiveAgent {
             return ["type": .string("function"), "function": .object(function)]
         }
         if (delegate != nil || delegateWithTitle != nil) && !readOnly { tools.append(Self.delegateTool) }
-        if frontierBrief != nil && !readOnly { tools.append(Self.frontierTool) }
         if webSearch != nil { tools.append(contentsOf: [Self.webSearchTool, Self.webFetchTool]) }
+        if computerUse != nil { tools.append(ComputerUseRequest.tool) }
         return tools
     }
 
